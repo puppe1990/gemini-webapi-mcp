@@ -153,16 +153,14 @@ gemini_reset()
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `GEMINI_PSID` | — | Override `__Secure-1PSID` cookie (instead of reading from Chrome) |
+| `GEMINI_COOKIES` | — | Full signed-in Cookie header for gemini.google.com (takes priority; Google now requires the full jar) |
+| `GEMINI_BROWSER` | `chrome,brave` | Comma-separated browsers read via `browser-cookie3` (e.g. `brave` or `chrome`) |
+| `GEMINI_COOKIE_FILE` | — | Explicit cookie DB path for `browser-cookie3` |
+| `GEMINI_PSID` | — | Override `__Secure-1PSID` cookie (legacy; may still 400 without the full jar) |
 | `GEMINI_PSIDTS` | — | Override `__Secure-1PSIDTS` cookie |
-| `GEMINI_ACCOUNT_INDEX` | `0` | Google account index (for multi-account Chrome profiles) |
+| `GEMINI_ACCOUNT_INDEX` | `0` | Google account index (for multi-account browser profiles) |
 | `GEMINI_LANGUAGE` | `en` | Language for Gemini responses |
 
-**Cookie auth on headless/remote servers:**
+**Cookie auth:**
 
-By default, cookies are read automatically from a local Chrome browser via `browser-cookie3`. On headless servers (no Chrome), set `GEMINI_PSID` and `GEMINI_PSIDTS` manually:
-
-1. Open Chrome on any machine → go to `gemini.google.com` → sign in
-2. DevTools (F12) → Application → Cookies → `https://gemini.google.com`
-3. Copy values of `__Secure-1PSID` and `__Secure-1PSIDTS`
-4. Set as environment variables for the MCP server
+By default, cookies are read from local Chrome/Brave via `browser-cookie3`; the resolver filters to cookies the browser sends to `gemini.google.com` and applies the proper cookie domains. Google now rejects requests carrying only `__Secure-1PSID`/`__Secure-1PSIDTS`, so prefer browser cookies or `GEMINI_COOKIES`. On headless servers, pass `GEMINI_COOKIES` from a signed-in `gemini.google.com` request as one Cookie header. Never log or commit cookie values.

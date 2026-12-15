@@ -20,6 +20,28 @@
 
 ---
 
+## Fork notes (puppe1990)
+
+This fork adds:
+
+- **Full signed-in cookie jar.** Google now rejects `batchexecute` with HTTP 400 when only `__Secure-1PSID` / `__Secure-1PSIDTS` are sent. The server resolves every cookie the browser would send to `gemini.google.com` (`SID`, `HSID`, `SSID`, `APISID`, `SAPISID`, `OSID`, `COMPASS`, ...) and applies each cookie with its proper domain.
+  - `GEMINI_BROWSER` — comma-separated browsers read via `browser-cookie3` (default `chrome,brave`; use `GEMINI_BROWSER=brave` for Brave).
+  - `GEMINI_COOKIES` — explicit full `Cookie` header (takes priority over browsers).
+  - `GEMINI_COOKIE_FILE` — optional cookie DB path for browsers supported by `browser-cookie3`.
+- **Image CDN downloads (HTTP 403 fix).** `GeneratedImage.cookies` was coerced to a plain `dict` by Pydantic, making `Image.save()` rebuild every cookie under `.google.com` and leak `OSID`/`COMPASS` to the `lh3.google.com` redirect hop. The server now passes the client's domain-scoped `Cookies` jar explicitly to `image.save()`.
+- **Watermark noise floor.** Reverse-alpha removal now ignores fitted opacity below `0.05` so clean images are not touched (measured real marks are `0.18–0.50`). The stale watermark tests were rewritten against the current shape-based API.
+- **Python 3.12 pin** (`.python-version`) because `orjson 3.11.9` fails to build on Python 3.15.
+
+Run tests:
+
+```bash
+uv run --with pytest pytest -q   # 13 passed
+```
+
+Fork: https://github.com/puppe1990/gemini-webapi-mcp · Upstream: https://github.com/AndyShaman/gemini-webapi-mcp
+
+---
+
 ## Возможности
 
 - **Генерация изображений** по текстовому описанию (Nano Banana 2 с поддержкой пропорций)

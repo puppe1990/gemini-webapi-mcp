@@ -1,0 +1,39 @@
+# gemini-webapi-mcp — regras pra agentes
+
+Fork de `AndyShaman/gemini-webapi-mcp` (`puppe1990/gemini-webapi-mcp`): MCP stdio (Python) para a conta logada no Gemini web (`gemini.google.com`) — chat single/multi-turn, geração/edição de imagem (Nano Banana 2), upload/análise de arquivos e análise de URL, usando cookies do navegador (sem API key).
+
+## Comandos
+
+```bash
+uv sync
+uv run --with pytest pytest -q     # 13 testes (cookies, image save, watermark)
+uv run gemini-webapi-mcp           # MCP stdio
+```
+
+Python 3.12 é obrigatório neste ambiente por causa de `orjson 3.11.9` (exige rustc >= 1.95 no 3.15). `.python-version` fixa 3.12.
+
+## Autenticação
+
+- O Gemini web atual rejeita `batchexecute` com HTTP 400 se forem enviados só `__Secure-1PSID`/`__Secure-1PSIDTS`. O servidor carrega o Cookie header completo da sessão (SID, HSID, SSID, APISID, SAPISID, OSID, COMPASS...) e aplica cada cookie no domínio correto.
+- Prioridade em `server._resolve_cookies()`: `GEMINI_COOKIES` (Cookie header completo) → `GEMINI_PSID`/`GEMINI_PSIDTS` (legado, pode dar 400) → `browser-cookie3` (`GEMINI_BROWSER`, default `chrome,brave`; use `GEMINI_BROWSER=brave`; `GEMINI_COOKIE_FILE` opcional).
+- Cookies vêm do Brave do Matheus via `.google.com` + `gemini.google.com` (path `/`). Nunca logue/imprima valores de cookie, `SID`, `HSID`, `SAPISID`, `OSID` nem `at`.
+- `gemini_reset` re-resolve os cookies e recria o cliente.
+
+## Fixes do fork (não regredir)
+
+- `_save_generated_image`: passa `cookies=client.cookies` (jar com domínios preservados) para `image.save()`. `GeneratedImage.cookies` é coagido a `dict` pelo Pydantic; sem isso o `Image.save()` recria tudo em `.google.com`, vaza OSID/COMPASS para o hop `lh3.google.com` e o CDN devolve 403.
+- Watermark: `_remove_watermark` ignora opacidade ajustada `< _MIN_ALPHA` (`0.05`) — imagem limpa ajusta ~0.01–0.03 e não deve ser alterada. Marcas reais medidas ficam em 0.18–0.50. Os dois anchors são margem 96 e 32 com logo 48px (96px e margens 192/64 no upscale 2x).
+- `tests/test_cookies.py`, `tests/test_image_save.py` e `tests/test_watermark.py` cobrem isso. Rode `uv run --with pytest pytest -q` antes de commitar.
+
+## Teste ao vivo
+
+```bash
+GEMINI_BROWSER=brave uv run gemini-webapi-mcp   # MCP stdio; logs em stderr
+```
+
+Testado ao vivo em 2026-12-15: `gemini_chat` (ok), multi-turn (`gemini_start_chat` + 2 mensagens), `gemini_generate_image` (salvou imagem 756×1344 via `=s2048`; c8o8Fe não retornou URL e caiu no fallback), `gemini_upload_file`, `gemini_reset`.
+
+## Git
+
+- Fork: `origin` = https://github.com/puppe1990/gemini-webapi-mcp · `upstream` = https://github.com/AndyShaman/gemini-webapi-mcp
+- Licença AGPL-3.0. Commits com trailer `Co-authored-by: CommandCodeBot <noreply@commandcode.ai>`. Nunca commite cookies, `.venv`, `uv.lock` ou imagens geradas.
