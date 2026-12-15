@@ -22,3 +22,7 @@ uv.lock
 
 # Claude Code local state / agent worktrees
 .claude/
+
+# Local tool caches
+.pytest_cache/
+.ruff_cache/

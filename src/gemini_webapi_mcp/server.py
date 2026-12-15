@@ -245,56 +245,145 @@ def _remove_watermark(image_path: str, upscaled: bool = False) -> Optional[bool]
 
 
 # ---------------------------------------------------------------------------
-# Cookie resolution: env vars → browser-cookie3 → error
+# Cookie resolution: env vars → browser cookies → error
 # ---------------------------------------------------------------------------
+#
+# Google now rejects batchexecute with HTTP 400 when the request carries only
+# __Secure-1PSID/__Secure-1PSIDTS. A signed-in gemini.google.com request needs
+# the full cookie set (SID, HSID, SSID, APISID, SAPISID, OSID, COMPASS, ...),
+# so _resolve_cookies() returns every matching cookie as a name→value mapping.
+# Values are never logged.
 
-def _resolve_cookies() -> tuple[str, str]:
-    """Resolve Gemini auth cookies with clear priority chain.
+_GEMINI_HOST = "gemini.google.com"
+_GEMINI_HOST_COOKIES = {"OSID", "__Secure-OSID", "COMPASS"}
 
-    1. Environment variables GEMINI_PSID / GEMINI_PSIDTS (explicit override).
-    2. Chrome browser cookies via browser-cookie3 (automatic).
-    3. RuntimeError with actionable instructions.
 
-    Returns (psid, psidts). psidts may be empty.
-    Cookie values are never logged.
+def _cookie_domain_for(name: str) -> str:
+    """Cookie domain Gemini itself uses for this cookie name."""
+    return _GEMINI_HOST if name in _GEMINI_HOST_COOKIES else ".google.com"
+
+
+def _parse_cookie_header(raw: str) -> dict[str, str]:
+    """Parse a Cookie request header into a name→value mapping."""
+    cookies: dict[str, str] = {}
+    for part in raw.split(";"):
+        name, sep, value = part.strip().partition("=")
+        name = name.strip()
+        if not (sep and name and value):
+            continue
+        if len(value) >= 2 and value[0] == value[-1] == '"':
+            value = value[1:-1]
+        if value:
+            cookies[name] = value
+    return cookies
+
+
+def _cookie_matches_gemini(cookie) -> bool:
+    """True when the browser would send this cookie to gemini.google.com."""
+    domain = str(getattr(cookie, "domain", "") or "").lstrip(".").lower()
+    if not domain or not (
+        _GEMINI_HOST == domain or _GEMINI_HOST.endswith("." + domain)
+    ):
+        return False
+    path = str(getattr(cookie, "path", "/") or "/")
+    # StreamGenerate/batchexecute live under /_/; path-scoped cookies such as
+    # SNID (/verify) are not part of the signed-in app request.
+    if path not in ("", "/"):
+        return False
+    return bool(getattr(cookie, "value", ""))
+
+
+def _browser_cookies(browser: str) -> dict[str, str]:
+    """Read matching Gemini cookies from one local browser via browser-cookie3."""
+    import browser_cookie3
+
+    reader = getattr(browser_cookie3, browser, None)
+    if not callable(reader):
+        raise ValueError(f"browser desconhecido: {browser}")
+    cookie_file = os.environ.get("GEMINI_COOKIE_FILE") or (
+        os.environ.get("CHROME_COOKIE_FILE") if browser == "chrome" else None
+    )
+    kwargs: dict[str, object] = {"domain_name": "google.com"}
+    if cookie_file:
+        kwargs["cookie_file"] = cookie_file
+    cookies: dict[str, str] = {}
+    for cookie in reader(**kwargs):
+        if not _cookie_matches_gemini(cookie):
+            continue
+        cookies[cookie.name] = cookie.value
+    return cookies
+
+
+def _resolve_cookies() -> dict[str, str]:
+    """Resolve the signed-in Gemini cookie jar.
+
+    Priority:
+      1. GEMINI_COOKIES — full Cookie header (explicit override).
+      2. GEMINI_PSID / GEMINI_PSIDTS — legacy pair (Google may still 400).
+      3. GEMINI_BROWSER (comma-separated, default "chrome,brave") read via
+         browser-cookie3, filtered to cookies sent to gemini.google.com.
     """
-    # --- Priority 1: explicit env vars ---
+    raw = os.environ.get("GEMINI_COOKIES", "").strip()
+    if raw:
+        cookies = _parse_cookie_header(raw)
+        if cookies.get("__Secure-1PSID"):
+            logger.info("Using Gemini cookies from GEMINI_COOKIES (%d cookies)", len(cookies))
+            return cookies
+        logger.warning("GEMINI_COOKIES set but missing __Secure-1PSID")
+
     psid = os.environ.get("GEMINI_PSID", "")
-    psidts = os.environ.get("GEMINI_PSIDTS", "")
     if psid:
-        logger.info("Using Gemini cookies from environment variables")
-        return psid, psidts
+        cookies = {"__Secure-1PSID": psid}
+        psidts = os.environ.get("GEMINI_PSIDTS", "")
+        if psidts:
+            cookies["__Secure-1PSIDTS"] = psidts
+        logger.warning(
+            "Using only GEMINI_PSID/GEMINI_PSIDTS — Google may reject partial cookies "
+            "with HTTP 400; prefer GEMINI_COOKIES or browser cookies"
+        )
+        return cookies
 
-    # --- Priority 2: Chrome browser cookies ---
-    try:
-        import browser_cookie3
+    requested = os.environ.get("GEMINI_BROWSER", "").strip().lower()
+    browsers = [b.strip() for b in requested.split(",") if b.strip()] or ["chrome", "brave"]
+    for browser in browsers:
+        try:
+            cookies = _browser_cookies(browser)
+        except ImportError:
+            logger.warning("browser-cookie3 not installed — cannot read browser cookies")
+            break
+        except ValueError as exc:
+            logger.warning("%s", exc)
+            continue
+        except Exception as exc:
+            logger.warning(
+                "browser-cookie3: failed to read %s cookies — %s",
+                browser,
+                type(exc).__name__,
+            )
+            continue
+        if cookies.get("__Secure-1PSID"):
+            logger.info("Using Gemini cookies from %s browser (%d cookies)", browser, len(cookies))
+            return cookies
+        logger.warning("browser-cookie3: no signed-in Gemini cookies found in %s", browser)
 
-        cookie_file = os.environ.get("CHROME_COOKIE_FILE") or None
-        cj = browser_cookie3.chrome(domain_name=".google.com", cookie_file=cookie_file)
-        for cookie in cj:
-            # domain_name is a substring filter: `.google.com.bd` etc. also match,
-            # and their session cookies are not valid for gemini.google.com.
-            if cookie.domain != ".google.com":
-                continue
-            if cookie.name == "__Secure-1PSID" and cookie.value:
-                psid = cookie.value
-            elif cookie.name == "__Secure-1PSIDTS" and cookie.value:
-                psidts = cookie.value
-        if psid:
-            logger.info("Using Gemini cookies from Chrome browser")
-            return psid, psidts
-        logger.warning("browser-cookie3: no __Secure-1PSID cookie found in Chrome")
-    except ImportError:
-        logger.warning("browser-cookie3 not installed — cannot read cookies from Chrome")
-    except Exception as exc:
-        logger.warning("browser-cookie3: failed to read Chrome cookies — %s", type(exc).__name__)
-
-    # --- Nothing worked ---
     raise RuntimeError(
         "Gemini cookies not found. Options:\n"
-        "  1. Log into gemini.google.com in Chrome and install browser-cookie3, or\n"
-        "  2. Set GEMINI_PSID (and optionally GEMINI_PSIDTS) environment variables."
+        "  1. Log into gemini.google.com in Chrome or Brave (or set GEMINI_BROWSER), or\n"
+        "  2. Set GEMINI_COOKIES to the full Cookie header of a signed-in gemini.google.com request, or\n"
+        "  3. Set GEMINI_PSID and GEMINI_PSIDTS (Google may require the full cookie jar)."
     )
+
+
+def _apply_cookies(client, cookies: dict[str, str]) -> None:
+    """Populate the GeminiClient curl_cffi cookie jar with domain-accurate cookies."""
+    for name, value in cookies.items():
+        client.cookies.set(
+            name,
+            value,
+            domain=_cookie_domain_for(name),
+            path="/",
+            secure=True,
+        )
 
 
 def _make_gen_id() -> str:
@@ -307,21 +396,33 @@ def _make_gen_id() -> str:
 # Lifespan: initialise GeminiClient once, reuse across all tool calls
 # ---------------------------------------------------------------------------
 
-@asynccontextmanager
-async def app_lifespan(server):
+async def _new_client():
+    """Create, authenticate and patch a GeminiClient for the resolved cookie jar."""
     from gemini_webapi import GeminiClient
 
-    psid, psidts = _resolve_cookies()
-
+    cookies = _resolve_cookies()
+    psid = cookies.get("__Secure-1PSID")
+    if not psid:
+        raise RuntimeError("Resolved Gemini cookies are missing __Secure-1PSID")
+    psidts = cookies.get("__Secure-1PSIDTS") or None
     account_index = int(os.environ.get("GEMINI_ACCOUNT_INDEX", "0"))
-    client = GeminiClient(secure_1psid=psid, secure_1psidts=psidts or None, account_index=account_index)
     if account_index:
         logger.info("Using Google account index: %d", account_index)
+    client = GeminiClient(
+        secure_1psid=psid,
+        secure_1psidts=psidts,
+        account_index=account_index,
+    )
+    _apply_cookies(client, cookies)
     await client.init(timeout=300, watchdog_timeout=45, auto_close=False, auto_refresh=True)
     _patch_client(client)
+    return client
 
+
+@asynccontextmanager
+async def app_lifespan(server):
+    client = await _new_client()
     yield {"gemini_client": client, "chat_sessions": {}}
-
     await client.close()
 
 
@@ -572,13 +673,30 @@ def _patch_client(gemini_client):
     logger.info("Patched GeminiClient with browser-compatible parameters")
 
 
+async def _save_generated_image(image, client, filename: str, full_size: bool):
+    """Save a generated image using the client's domain-scoped Cookies jar.
+
+    GeneratedImage.cookies is coerced to a plain dict by Pydantic, which makes
+    Image.save rebuild every cookie under `.google.com` and leak OSID/COMPASS to
+    the lh3.google.com CDN hop (HTTP 403). Passing client.cookies preserves the
+    original per-cookie domains.
+    """
+    return await image.save(
+        path=str(IMAGES_DIR),
+        filename=filename,
+        cookies=client.cookies,
+        verbose=False,
+        full_size=full_size,
+    )
+
+
 def _handle_error(e: Exception) -> str:
     from gemini_webapi import AuthError, APIError, RequestTimeoutError
 
     if isinstance(e, AuthError):
         return (
             "Error: Authentication failed. Cookies may have expired. "
-            "Re-login to gemini.google.com in Chrome, then call gemini_reset."
+            "Re-login to gemini.google.com in Chrome or Brave, then call gemini_reset."
         )
     if isinstance(e, RequestTimeoutError):
         return "Error: Request timed out. Try again or use a lighter model."
@@ -902,10 +1020,10 @@ async def gemini_generate_image(
                 # otherwise library's =s2048 is needed for full-size preview download.
                 # Without this gating, an un-upscaled URL with no suffix drops to a
                 # ~382px thumbnail instead of the ~896px preview.
-                filepath = await image.save(
-                    path=str(IMAGES_DIR),
-                    filename=f"{datetime.now().strftime('%Y%m%d%H%M%S')}_{i}.png",
-                    verbose=False,
+                filepath = await _save_generated_image(
+                    image,
+                    client,
+                    f"{datetime.now().strftime('%Y%m%d%H%M%S')}_{i}.png",
                     full_size=not has_upscale,
                 )
             except Exception as save_err:
@@ -1043,20 +1161,9 @@ async def gemini_reset(ctx: Context) -> str:
         Confirmation message or error.
     """
     try:
-        from gemini_webapi import GeminiClient
-
         old = _get_client(ctx)
         await old.close()
-
-        psid, psidts = _resolve_cookies()
-
-        account_index = int(os.environ.get("GEMINI_ACCOUNT_INDEX", "0"))
-        new_client = GeminiClient(
-            secure_1psid=psid, secure_1psidts=psidts or None, account_index=account_index
-        )
-        await new_client.init(timeout=300, watchdog_timeout=45, auto_close=False, auto_refresh=True)
-        _patch_client(new_client)
-
+        new_client = await _new_client()
         ctx.request_context.lifespan_context["gemini_client"] = new_client
         return "Gemini client re-initialised with fresh cookies."
 
