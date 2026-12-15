@@ -95,6 +95,7 @@ def _stage(label: str, t0: float) -> float:
 _ASSETS_DIR = Path(__file__).resolve().parent / "assets"
 _WHITE = 255.0                        # the ✦ is a neutral-white overlay
 _ANCHOR_MARGINS = (96, 32)            # the two corner slots Gemini stamps the ✦ at
+_MIN_ALPHA = 0.05                     # fitted noise floor (clean images fit ≈0.01–0.03)
 _CORR_GHOST = -0.30                   # post-removal corr below this → revert (would ghost)
 _CORR_WORSE = 0.10                    # post-removal |corr| may not grow beyond this
 _wm_shape = None                      # cache: normalized ✦ shape (0..1)
@@ -183,9 +184,10 @@ def _remove_watermark(image_path: str, upscaled: bool = False) -> Optional[bool]
     correlation: a weak ✦ on a bright/textured background (e.g. snow) has a tiny
     correlation that no threshold can separate from false matches, but its
     per-image opacity still measures correctly. On the empty anchor the fitted
-    opacity is ≈0, so the subtraction is a near no-op. A self-check reverts any
-    anchor whose removal would ghost (dark inverse) or otherwise grow |corr| —
-    so subtracting at an empty/textured anchor can never make things worse.
+    opacity is ≈0, so the subtraction is a near no-op (below _MIN_ALPHA it is
+    treated as noise). A self-check reverts any anchor whose removal would ghost
+    (dark inverse) or otherwise grow |corr| — so subtracting at an empty/textured
+    anchor can never make things worse.
 
     upscaled doubles the anchors/logo for 2x frames. Returns True if anything was
     removed, else None. Honours GEMINI_WM_KEEP=1.
@@ -219,8 +221,8 @@ def _remove_watermark(image_path: str, upscaled: bool = False) -> Optional[bool]
             if box.shape[0] != logo or box.shape[1] != logo:
                 continue
             A = _estimate_alpha(arr, x0, y0, logo)
-            if A is None or A <= 0.0:
-                continue                          # no overlay here (fit opacity ≈0)
+            if A is None or A < _MIN_ALPHA:
+                continue                          # no overlay here (below noise floor)
             before_corr = _star_corr(box, sh)
             before = arr.copy()
             alpha = sh * A
