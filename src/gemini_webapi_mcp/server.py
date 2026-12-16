@@ -484,7 +484,8 @@ async def _new_client():
         impersonate=os.environ.get("GEMINI_IMPERSONATE", "chrome145"),
     )
     _apply_cookies(client, cookies)
-    await client.init(timeout=300, watchdog_timeout=45, auto_close=False, auto_refresh=True)
+    watchdog_timeout = float(os.environ.get("GEMINI_WATCHDOG_TIMEOUT", "180"))
+    await client.init(timeout=300, watchdog_timeout=watchdog_timeout, auto_close=False, auto_refresh=True)
     _patch_client(client)
     return client
 

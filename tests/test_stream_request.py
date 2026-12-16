@@ -235,5 +235,28 @@ def test_new_client_uses_chrome145_and_long_watchdog(monkeypatch):
     client = asyncio.run(S._new_client())
 
     assert client.kwargs["impersonate"] == "chrome145"
-    assert client.init_kwargs["watchdog_timeout"] >= 30
+    assert client.init_kwargs["watchdog_timeout"] >= 180
     assert patches == [client]
+
+
+def test_new_client_reads_watchdog_timeout_env(monkeypatch):
+    import gemini_webapi
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+            self.init_kwargs = None
+
+        async def init(self, **kwargs):
+            self.init_kwargs = kwargs
+
+    monkeypatch.setattr(S, "_resolve_cookies", lambda: {"__Secure-1PSID": "psid", "__Secure-1PSIDTS": "ts"})
+    monkeypatch.setattr(S, "_apply_cookies", lambda client, cookies: None)
+    monkeypatch.setattr(S, "_patch_client", lambda client: None)
+    monkeypatch.setattr(gemini_webapi, "GeminiClient", FakeClient)
+    monkeypatch.delenv("GEMINI_ACCOUNT_INDEX", raising=False)
+    monkeypatch.setenv("GEMINI_WATCHDOG_TIMEOUT", "240")
+
+    client = asyncio.run(S._new_client())
+
+    assert client.init_kwargs["watchdog_timeout"] == 240

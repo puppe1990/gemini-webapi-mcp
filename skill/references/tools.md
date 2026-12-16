@@ -159,6 +159,7 @@ gemini_reset()
 | `GEMINI_PSIDTS` | — | Override `__Secure-1PSIDTS` cookie |
 | `GEMINI_ACCOUNT_INDEX` | `0` | Google account index (for multi-account browser profiles) |
 | `GEMINI_LANGUAGE` | `en` | Language for Gemini responses |
+| `GEMINI_WATCHDOG_TIMEOUT` | `180` | Seconds without stream progress before retrying (long translation blocks need >45s) |
 
 **Cookie auth:**
 
