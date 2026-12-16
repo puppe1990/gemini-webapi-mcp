@@ -8,7 +8,7 @@ Text prompt to Gemini. Supports multi-turn and thinking mode.
 | Param | Required | Default | Description |
 |-------|----------|---------|-------------|
 | `prompt` | yes | — | Text prompt |
-| `model` | no | `gemini-3.0-flash` | Model to use |
+| `model` | no | `gemini-auto` | Model to use |
 | `session_id` | no | — | Session ID for multi-turn |
 
 ```
@@ -22,7 +22,7 @@ gemini_chat(prompt="Now simpler", session_id="abc123")
 
 Thinking mode (shows reasoning):
 ```
-gemini_chat(prompt="Solve step by step: ...", model="gemini-3.0-flash-thinking")
+gemini_chat(prompt="Solve step by step: ...", model="gemini-4-hydrogen")
 ```
 
 ## gemini_start_chat
@@ -32,11 +32,11 @@ Start multi-turn session. Returns `session_id` for use in `gemini_chat`.
 **Parameters:**
 | Param | Required | Default | Description |
 |-------|----------|---------|-------------|
-| `model` | no | `gemini-3.0-flash` | Model for session |
+| `model` | no | `gemini-auto` | Model for session |
 
 ```
 gemini_start_chat()
-gemini_start_chat(model="gemini-3.0-pro")
+gemini_start_chat(model="gemini-auto")
 ```
 
 ## gemini_generate_image
@@ -49,7 +49,7 @@ deterministic — see Output).
 |-------|----------|---------|-------------|
 | `prompt` | yes | — | Image description or editing instruction |
 | `files` | no | — | List of file paths for image editing |
-| `model` | no | `gemini-3.0-flash-thinking` | Image model (Nano Banana 2, supports aspect ratios) |
+| `model` | no | `gemini-4-hydrogen` | Image model (Nano Banana 2, supports aspect ratios) |
 | `conversation_id` | no | — | `[cid, rid, rcid]` from previous call for iterative refinement |
 
 **Generate:**
@@ -98,7 +98,7 @@ Upload file and ask Gemini about it. Supports video, images, PDF, documents.
 |-------|----------|---------|-------------|
 | `file_path` | yes | — | Absolute path to file |
 | `prompt` | no | `"Describe this file."` | Question or instruction |
-| `model` | no | `gemini-3.0-flash` | Model to use |
+| `model` | no | `gemini-auto` | Model to use |
 
 ```
 gemini_upload_file(file_path="/path/to/image.png", prompt="What is in this image?")
@@ -115,7 +115,7 @@ Analyze URL — YouTube videos, webpages, articles.
 |-------|----------|---------|-------------|
 | `url` | yes | — | URL to analyze |
 | `prompt` | no | `"Summarize this content."` | Question about the content |
-| `model` | no | `gemini-3.0-flash` | Model to use |
+| `model` | no | `gemini-auto` | Model to use |
 
 ```
 gemini_analyze_url(url="https://youtube.com/watch?v=...", prompt="Summarize this video")
@@ -135,9 +135,8 @@ gemini_reset()
 
 | Model | Best for | Notes |
 |-------|----------|-------|
-| `gemini-3.0-flash` | Text chat, analysis | Fast, default for chat |
-| `gemini-3.0-flash-thinking` | Image generation, editing | Nano Banana 2, supports aspect ratios, default for images |
-| `gemini-3.0-pro` | Complex reasoning | Slower, higher quality text |
+| `gemini-auto` | Text chat, analysis | Default for chat; legacy `gemini-3.0-flash`/`gemini-3.0-pro` accepted as aliases |
+| `gemini-4-hydrogen` | Image generation, editing | Default for images; legacy `gemini-3.0-flash-thinking` is an alias |
 
 ## Troubleshooting
 

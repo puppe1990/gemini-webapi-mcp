@@ -241,9 +241,8 @@ Gemini добавляет sparkle-метку (четырёхконечную з�
 
 | Модель | По умолчанию для | Примечание |
 |--------|------------------|------------|
-| `gemini-3.0-flash` | чат, анализ файлов | Быстрая |
-| `gemini-3.0-flash-thinking` | генерация изображений | Nano Banana 2, поддержка пропорций |
-| `gemini-3.0-pro` | — | Альтернативная модель |
+| `gemini-auto` | чат, анализ файлов | По умолчанию для чата; старые имена `gemini-3.0-flash`/`gemini-3.0-pro` принимаются как алиасы |
+| `gemini-4-hydrogen` | генерация изображений | Nano Banana 2, поддержка пропорций; старое имя `gemini-3.0-flash-thinking` — алиас |
 
 ## Примеры использования
 
@@ -502,9 +501,8 @@ The only calibrated invariant is the star shape in `src/gemini_webapi_mcp/assets
 
 | Model | Default for | Notes |
 |-------|-------------|-------|
-| `gemini-3.0-flash` | chat, file analysis | Fast |
-| `gemini-3.0-flash-thinking` | image generation | Nano Banana 2, supports aspect ratios |
-| `gemini-3.0-pro` | — | Alternative model |
+| `gemini-auto` | chat, file analysis | Default for chat; legacy `gemini-3.0-flash`/`gemini-3.0-pro` accepted as aliases |
+| `gemini-4-hydrogen` | image generation | Nano Banana 2, supports aspect ratios; legacy `gemini-3.0-flash-thinking` is an alias |
 
 ## Usage Examples
 

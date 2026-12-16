@@ -6,7 +6,7 @@ Fork de `AndyShaman/gemini-webapi-mcp` (`puppe1990/gemini-webapi-mcp`): MCP stdi
 
 ```bash
 uv sync
-uv run --with pytest pytest -q     # 13 testes (cookies, image save, watermark)
+uv run --with pytest pytest -q     # 26 testes (cookies, stream request, image save, watermark)
 uv run gemini-webapi-mcp           # MCP stdio
 ```
 
@@ -22,8 +22,9 @@ Python 3.12 é obrigatório neste ambiente por causa de `orjson 3.11.9` (exige r
 ## Fixes do fork (não regredir)
 
 - `_save_generated_image`: passa `cookies=client.cookies` (jar com domínios preservados) para `image.save()`. `GeneratedImage.cookies` é coagido a `dict` pelo Pydantic; sem isso o `Image.save()` recria tudo em `.google.com`, vaza OSID/COMPASS para o hop `lh3.google.com` e o CDN devolve 403.
+- `StreamGenerate` (chat): o `gemini-webapi` do xob0t usava ids `gemini-3.0-*` aposentados e payload esparso de 73 posições; o Google manda o primeiro frame parcial e trava. `_resolve_model` mapeia `gemini-auto` (padrão; id `8c46e95b1a07cecc`, capacity 4, model 6), `gemini-4-hydrogen` (imagem; id `56fdd199312815e2`, capacity 4, model 1) e aliases antigos. `_patch_client` reescreve todo POST `StreamGenerate` para o payload atual de 81 posições, `hl`, headers `x-goog-ext-525001261/525005358/73010989/73010990-jspb` e UUIDs (texto e imagem). `_new_client` inicializa com `impersonate=chrome145` (evita DBSC) e watchdog 45s.
 - Watermark: `_remove_watermark` ignora opacidade ajustada `< _MIN_ALPHA` (`0.05`) — imagem limpa ajusta ~0.01–0.03 e não deve ser alterada. Marcas reais medidas ficam em 0.18–0.50. Os dois anchors são margem 96 e 32 com logo 48px (96px e margens 192/64 no upscale 2x).
-- `tests/test_cookies.py`, `tests/test_image_save.py` e `tests/test_watermark.py` cobrem isso. Rode `uv run --with pytest pytest -q` antes de commitar.
+- `tests/test_cookies.py`, `tests/test_stream_request.py`, `tests/test_image_save.py` e `tests/test_watermark.py` cobrem isso. Rode `uv run --with pytest pytest -q` antes de commitar.
 
 ## Teste ao vivo
 
@@ -32,6 +33,8 @@ GEMINI_BROWSER=brave uv run gemini-webapi-mcp   # MCP stdio; logs em stderr
 ```
 
 Testado ao vivo em 2026-12-15: `gemini_chat` (ok), multi-turn (`gemini_start_chat` + 2 mensagens), `gemini_generate_image` (salvou imagem 756×1344 via `=s2048`; c8o8Fe não retornou URL e caiu no fallback), `gemini_upload_file`, `gemini_reset`.
+
+Testado ao vivo em 2026-12-16: `gemini_chat` com cookies novos do Brave (`gemini-auto`, `GEMINI_LANGUAGE=pt`) respondeu corretamente após o patch do `StreamGenerate` (watchdog 45s; primeiro frame parcial chega antes do frame completo).
 
 ## Git
 

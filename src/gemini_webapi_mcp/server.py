@@ -33,7 +33,74 @@ logger.setLevel(logging.INFO)
 # Constants
 # ---------------------------------------------------------------------------
 IMAGES_DIR = Path.home() / "Pictures" / "gemini"
-DEFAULT_MODEL = "gemini-3.0-flash"
+DEFAULT_MODEL = "gemini-auto"
+DEFAULT_IMAGE_MODEL = "gemini-4-hydrogen"
+
+_GEMINI_MODELS = {
+    "gemini-auto": {"model_id": "8c46e95b1a07cecc", "capacity": 4, "model_number": 6},
+    "gemini-4-hydrogen": {"model_id": "56fdd199312815e2", "capacity": 4, "model_number": 1},
+}
+
+_MODEL_ALIASES = {
+    "gemini-auto": "gemini-auto",
+    "auto": "gemini-auto",
+    "gemini-3.0-flash": "gemini-auto",
+    "gemini-3.0-pro": "gemini-auto",
+    "gemini-4-hydrogen": "gemini-4-hydrogen",
+    "4-hydrogen": "gemini-4-hydrogen",
+    "4 hydrogen": "gemini-4-hydrogen",
+    "gemini-ajuda-no-dia-a-dia": "gemini-4-hydrogen",
+    "56fdd199312815e2": "gemini-4-hydrogen",
+    "gemini-3.0-flash-thinking": "gemini-4-hydrogen",
+}
+
+_MODEL_CAPABILITIES = [4, 5, 6, 8]
+
+
+def _model_header_json(model_id: str, capacity: int, model_number: int, session_id: Optional[str] = None) -> str:
+    payload = [1, None, None, None, model_id, None, None, 0, list(_MODEL_CAPABILITIES),
+               None, None, capacity, None, None, model_number]
+    if session_id is not None:
+        payload.extend([1, session_id])
+    return json.dumps(payload, separators=(",", ":"))
+
+
+def _resolve_model(model: Optional[str] = None) -> dict:
+    requested = (model or DEFAULT_MODEL).strip().lower()
+    canonical = _MODEL_ALIASES.get(requested)
+    if canonical is None:
+        available = ", ".join(sorted(_GEMINI_MODELS))
+        raise ValueError(
+            f"Unknown model name: {model!r}. Available models: {available}"
+        )
+    spec = _GEMINI_MODELS[canonical]
+    return {
+        "model_name": canonical,
+        "model_header": {
+            "x-goog-ext-525001261-jspb": _model_header_json(
+                spec["model_id"], spec["capacity"], spec["model_number"]
+            ),
+        },
+    }
+
+
+def _model_spec_from_headers(headers: dict) -> tuple[str, int, int]:
+    raw = headers.get("x-goog-ext-525001261-jspb")
+    if isinstance(raw, str):
+        try:
+            header = json.loads(raw)
+            if (
+                isinstance(header, list)
+                and len(header) >= 15
+                and isinstance(header[4], str)
+                and isinstance(header[11], int)
+                and isinstance(header[14], int)
+            ):
+                return header[4], header[11], header[14]
+        except (TypeError, ValueError, IndexError):
+            pass
+    spec = _GEMINI_MODELS["gemini-auto"]
+    return spec["model_id"], spec["capacity"], spec["model_number"]
 
 # Hard ceiling for a single image-generation call (seconds). The StreamGenerate
 # response via gemini_webapi is erratically slow (measured 22s..345s for the
@@ -414,6 +481,7 @@ async def _new_client():
         secure_1psid=psid,
         secure_1psidts=psidts,
         account_index=account_index,
+        impersonate=os.environ.get("GEMINI_IMPERSONATE", "chrome145"),
     )
     _apply_cookies(client, cookies)
     await client.init(timeout=300, watchdog_timeout=45, auto_close=False, auto_refresh=True)
@@ -451,27 +519,19 @@ _last_metadata: list = []             # [cid, rid, rcid, ...] from last response
 
 
 def _patch_client(gemini_client):
-    """Patch GeminiClient for image generation and 2x download support.
+    """Patch GeminiClient for current StreamGenerate format, images and 2x downloads.
 
-    1. Override model ID in header (Google rotates IDs periodically).
-    2. Add browser-compatible body params and extra headers during image generation.
+    1. Rewrite StreamGenerate requests to the current 81-slot Gemini web shape.
+    2. Use registered model ids (gemini-auto / gemini-4-hydrogen) and browser headers.
     3. Intercept response parsing to capture image download tokens for c8o8Fe RPC.
     """
-    # Model id used by the browser for fast image generation (Flash, captured
-    # 2026-05-21 from a real StreamGenerate request on a logged-in session).
-    # The previous map forced "e051ce1aa80aa576" = flash-THINKING-advanced, the
-    # slow Nano-Banana-thinking route that streamed `data_analysis_tool` for
-    # 20s..345s. The browser uses "56fdd199312815e2" (flash-advanced) which
-    # returns in ~10s. Override via GEMINI_IMAGE_MODEL_ID if Google rotates it.
-    _IMAGE_MODEL_ID = os.environ.get("GEMINI_IMAGE_MODEL_ID", "56fdd199312815e2")
-    # Capability flags array — the browser sends [4,5,6,8] (we used to send [4]).
-    _IMAGE_MODEL_CAPS = "[4,5,6,8]"
+    _IMAGE_MODEL_ID = os.environ.get(
+        "GEMINI_IMAGE_MODEL_ID", _GEMINI_MODELS[DEFAULT_IMAGE_MODEL]["model_id"]
+    )
+    _IMAGE_MODEL_CAPACITY = _GEMINI_MODELS[DEFAULT_IMAGE_MODEL]["capacity"]
+    _IMAGE_MODEL_NUMBER = _GEMINI_MODELS[DEFAULT_IMAGE_MODEL]["model_number"]
 
-    # Browser-compatible body params (indices in inner_req_list), captured from a
-    # real browser image-generation request (2026-05-21). These route the request
-    # to the fast image path; the prior values (6:[0], 17:[[0]], 68:1) matched the
-    # slow path.
-    _BROWSER_PARAMS = {
+    _IMAGE_BODY_PARAMS = {
         1: [os.environ.get("GEMINI_LANGUAGE", "en")],
         6: [1],
         7: 1,
@@ -489,75 +549,106 @@ def _patch_client(gemini_client):
 
     http = gemini_client.client  # curl_cffi.AsyncSession
     _orig_request = http.request
+    _session_uuid = str(uuid.uuid4()).upper()
 
     async def patched_request(method, url, **kwargs):
         global _image_mode
-        if method == "POST" and "StreamGenerate" in str(url) and _image_mode:
-            headers = kwargs.get("headers") or {}
-
-            # Per-request UUID — the browser uses an UPPERCASE uuid, embedded in
-            # both jspb headers AND inner[59], all three must match.
+        if method == "POST" and "StreamGenerate" in str(url):
+            headers = dict(kwargs.get("headers") or {})
             req_uuid = str(uuid.uuid4()).upper()
+            language = os.environ.get("GEMINI_LANGUAGE", "en")
 
-            # Replace the model header with the exact browser shape for fast image
-            # generation, rather than string-patching the library's slow header.
-            # Browser: [1,null,null,null,"<id>",null,null,0,[4,5,6,8],null,null,2,null,null,1,1,"<UUID>"]
-            if not _NO_REMAP:
-                headers["x-goog-ext-525001261-jspb"] = (
-                    '[1,null,null,null,"' + _IMAGE_MODEL_ID + '",null,null,0,'
-                    + _IMAGE_MODEL_CAPS + ',null,null,2,null,null,1,1,"' + req_uuid + '"]'
+            if _image_mode and not _NO_REMAP:
+                model_id, capacity, model_number = (
+                    _IMAGE_MODEL_ID,
+                    _IMAGE_MODEL_CAPACITY,
+                    _IMAGE_MODEL_NUMBER,
                 )
+            else:
+                model_id, capacity, model_number = _model_spec_from_headers(headers)
 
+            headers["Content-Type"] = "application/x-www-form-urlencoded;charset=utf-8"
+            headers["Origin"] = "https://gemini.google.com"
+            headers["Referer"] = "https://gemini.google.com/"
+            headers["X-Same-Domain"] = "1"
+            headers["x-goog-ext-525001261-jspb"] = _model_header_json(
+                model_id, capacity, model_number, _session_uuid
+            )
             headers["x-goog-ext-73010989-jspb"] = "[0]"
             headers["x-goog-ext-73010990-jspb"] = "[0,0,0]"
-            headers["x-goog-ext-525005358-jspb"] = json.dumps([req_uuid, 1])
-
+            headers["x-goog-ext-525005358-jspb"] = json.dumps(
+                [req_uuid, 1], separators=(",", ":")
+            )
             kwargs["headers"] = headers
 
-            # Inject browser-compatible body params into f.req
+            params = dict(kwargs.get("params") or {})
+            params["hl"] = language
+            kwargs["params"] = params
+
             data = kwargs.get("data")
             if isinstance(data, dict) and "f.req" in data:
                 try:
                     outer = json.loads(data["f.req"])
                     inner = json.loads(outer[1])
-                    # Force the captured browser values (overwrite, not only-if-None:
-                    # the library pre-sets some of these to slow-path values).
-                    for idx, val in _BROWSER_PARAMS.items():
-                        if idx < len(inner):
-                            inner[idx] = val
-                    # Sync UUID with header
-                    inner[59] = req_uuid
+                    if not isinstance(inner, list):
+                        raise ValueError("inner f.req is not a list")
+                    if len(inner) < 81:
+                        inner.extend([None] * (81 - len(inner)))
 
-                    # Fix file_data format:
-                    # Library:  [[[url], "name"]]
-                    # Browser:  [[[url, 1, null, "mime"], "name", null*6, [0]]]
-                    file_data = inner[0][3] if isinstance(inner[0], list) and len(inner[0]) > 3 else None
-                    if file_data and isinstance(file_data, list):
-                        _MIME_MAP = {
-                            ".png": "image/png", ".jpg": "image/jpeg",
-                            ".jpeg": "image/jpeg", ".webp": "image/webp",
-                            ".gif": "image/gif", ".bmp": "image/bmp",
+                    if _image_mode:
+                        body_params = dict(_IMAGE_BODY_PARAMS)
+                        body_params[1] = [language]
+                    else:
+                        body_params = {
+                            1: [language],
+                            6: [1],
+                            7: 1,
+                            10: 1,
+                            11: 0,
+                            17: [[0]],
+                            18: 0,
+                            27: 1,
+                            30: [4],
+                            41: [1],
+                            53: 0,
+                            61: [],
+                            68: 1,
                         }
-                        for fd in file_data:
-                            if isinstance(fd, list) and len(fd) == 2:
-                                url_arr, filename = fd[0], fd[1]
-                                if isinstance(url_arr, list) and len(url_arr) == 1:
-                                    ext = Path(filename).suffix.lower() if isinstance(filename, str) else ""
-                                    mime = _MIME_MAP.get(ext, "image/png")
-                                    fd[0] = [url_arr[0], 1, None, mime]
-                                    fd.extend([None, None, None, None, None, None, [0]])
+                    for idx, val in body_params.items():
+                        inner[idx] = val
+                    inner[59] = req_uuid
+                    inner[79] = model_number
+                    inner[80] = 1
 
-                    outer[1] = json.dumps(inner)
-                    data["f.req"] = json.dumps(outer)
+                    if _image_mode:
+                        file_data = inner[0][3] if isinstance(inner[0], list) and len(inner[0]) > 3 else None
+                        if file_data and isinstance(file_data, list):
+                            _MIME_MAP = {
+                                ".png": "image/png", ".jpg": "image/jpeg",
+                                ".jpeg": "image/jpeg", ".webp": "image/webp",
+                                ".gif": "image/gif", ".bmp": "image/bmp",
+                            }
+                            for fd in file_data:
+                                if isinstance(fd, list) and len(fd) == 2:
+                                    url_arr, filename = fd[0], fd[1]
+                                    if isinstance(url_arr, list) and len(url_arr) == 1:
+                                        ext = Path(filename).suffix.lower() if isinstance(filename, str) else ""
+                                        mime = _MIME_MAP.get(ext, "image/png")
+                                        fd[0] = [url_arr[0], 1, None, mime]
+                                        fd.extend([None, None, None, None, None, None, [0]])
+
+                    outer[1] = json.dumps(inner, separators=(",", ":"))
+                    data["f.req"] = json.dumps(outer, separators=(",", ":"))
                     kwargs["data"] = data
                     if _DEBUG_TIMING:
                         logger.info("[req] model_hdr=%s", headers.get("x-goog-ext-525001261-jspb"))
-                        logger.info("[req] inner idx 6=%s 7=%s 17=%s 30=%s 68=%s len=%d",
+                        logger.info("[req] inner idx 6=%s 7=%s 17=%s 30=%s 68=%s 79=%s len=%d",
                                     inner[6] if len(inner) > 6 else "?",
                                     inner[7] if len(inner) > 7 else "?",
                                     inner[17] if len(inner) > 17 else "?",
                                     inner[30] if len(inner) > 30 else "?",
-                                    inner[68] if len(inner) > 68 else "?", len(inner))
+                                    inner[68] if len(inner) > 68 else "?",
+                                    inner[79] if len(inner) > 79 else "?", len(inner))
                 except Exception as _e:
                     if _DEBUG_TIMING:
                         logger.warning("[req] patch failed: %s", _e)
@@ -812,19 +903,20 @@ async def gemini_start_chat(
     have full context. Pass the returned session_id to gemini_chat.
 
     Args:
-        model: Model name for this session. Defaults to gemini-3.0-flash.
+        model: Model name for this session. Defaults to gemini-auto.
 
     Returns:
         JSON with session_id to use in subsequent gemini_chat calls.
     """
     try:
         client = _get_client(ctx)
-        chat = client.start_chat(model=model or DEFAULT_MODEL)
+        resolved_model = _resolve_model(model)
+        chat = client.start_chat(model=resolved_model)
         session_id = str(uuid.uuid4())[:8]
         _get_sessions(ctx)[session_id] = chat
         return json.dumps({
             "session_id": session_id,
-            "model": model or DEFAULT_MODEL,
+            "model": resolved_model["model_name"],
             "message": f"Chat session started. Use session_id '{session_id}' in gemini_chat.",
         })
     except Exception as e:
@@ -851,8 +943,8 @@ async def gemini_chat(
 
     Args:
         prompt: The text prompt to send to Gemini.
-        model: Model name (e.g. 'gemini-3.0-flash', 'gemini-3.0-pro',
-               'gemini-3.0-flash-thinking'). Defaults to gemini-3.0-flash.
+        model: Model name (e.g. 'gemini-auto', 'gemini-4-hydrogen').
+               Defaults to gemini-auto.
         session_id: Optional session ID from gemini_start_chat for
                     multi-turn conversation with context.
 
@@ -871,7 +963,7 @@ async def gemini_chat(
             response = await chat.send_message(prompt)
         else:
             response = await client.generate_content(
-                prompt, model=model or DEFAULT_MODEL
+                prompt, model=_resolve_model(model)
             )
 
         text = response.text or "(empty response)"
@@ -914,7 +1006,7 @@ async def gemini_generate_image(
     Args:
         prompt: Description of the image to generate, or editing instruction
                 (e.g. 'change the background to blue', 'make it a cartoon').
-        model: Model name. Defaults to gemini-3.0-flash-thinking
+        model: Model name. Defaults to gemini-4-hydrogen
                (Nano Banana 2, supports non-square aspect ratios).
         files: Optional list of file paths to images to edit/transform.
         conversation_id: Optional list of [cid, rid, rcid] from a previous
@@ -929,6 +1021,7 @@ async def gemini_generate_image(
     t0 = time.monotonic()
     try:
         client = _get_client(ctx)
+        resolved_model = _resolve_model(model or DEFAULT_IMAGE_MODEL)
 
         # Validate input files
         resolved_files = []
@@ -947,11 +1040,11 @@ async def gemini_generate_image(
                 if conversation_id:
                     chat = client.start_chat(
                         metadata=conversation_id,
-                        model=model or "gemini-3.0-flash-thinking",
+                        model=resolved_model,
                     )
                     gen_coro = chat.send_message(prompt, files=resolved_files or None)
                 else:
-                    kwargs = {"model": model or "gemini-3.0-flash-thinking"}
+                    kwargs = {"model": resolved_model}
                     if resolved_files:
                         kwargs["files"] = resolved_files
                     gen_coro = client.generate_content(prompt, **kwargs)
@@ -1083,7 +1176,7 @@ async def gemini_upload_file(
         file_path: Absolute path to the file to upload.
         prompt: Question or instruction about the file
                 (e.g. 'What is shown in this image?').
-        model: Model name. Defaults to gemini-3.0-flash.
+        model: Model name. Defaults to gemini-auto.
 
     Returns:
         Gemini's text response about the uploaded file.
@@ -1095,7 +1188,7 @@ async def gemini_upload_file(
 
         client = _get_client(ctx)
         response = await client.generate_content(
-            prompt, model=model or DEFAULT_MODEL, files=[str(p)]
+            prompt, model=_resolve_model(model), files=[str(p)]
         )
         return response.text or "(empty response)"
 
@@ -1128,7 +1221,7 @@ async def gemini_analyze_url(
         url: The URL to analyze (YouTube, article, webpage, etc.).
         prompt: Question or instruction about the content
                 (e.g. 'Summarize this video', 'What are the key points?').
-        model: Model name. Defaults to gemini-3.0-flash.
+        model: Model name. Defaults to gemini-auto.
 
     Returns:
         Gemini's analysis of the URL content.
@@ -1137,7 +1230,7 @@ async def gemini_analyze_url(
         client = _get_client(ctx)
         full_prompt = f"{prompt}\n\n{url}"
         response = await client.generate_content(
-            full_prompt, model=model or DEFAULT_MODEL
+            full_prompt, model=_resolve_model(model)
         )
         return response.text or "(empty response)"
     except Exception as e:
