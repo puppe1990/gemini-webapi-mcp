@@ -16,11 +16,17 @@ import string
 import sys
 import uuid
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from datetime import datetime
+from functools import cache
 from pathlib import Path
 from typing import Optional
 
+from gemini_webapi import GeminiClient
 from mcp.server.fastmcp import FastMCP, Context
+
+from gemini_webapi_mcp.quota import fetch_quota
 
 # ---------------------------------------------------------------------------
 # Logging (stderr only — stdout reserved for MCP stdio transport)
@@ -115,6 +121,7 @@ def _model_spec_from_headers(headers: dict) -> tuple[str, int, int]:
 # inside Nano Banana 2 before yielding the result (~210s wall-time observed).
 # Override with GEMINI_GEN_TIMEOUT.
 GEN_TIMEOUT = float(os.environ.get("GEMINI_GEN_TIMEOUT", "600"))
+TEXT_TIMEOUT = float(os.environ.get("GEMINI_TEXT_TIMEOUT", "180"))
 # Per-network-op timeout for image download in image.save() (seconds). Without
 # this the CDN fetch of the full-size (=s0, ~4.5MB) image can hang forever.
 DOWNLOAD_TIMEOUT = float(os.environ.get("GEMINI_DOWNLOAD_TIMEOUT", "60"))
@@ -465,11 +472,23 @@ def _make_gen_id() -> str:
 # Lifespan: initialise GeminiClient once, reuse across all tool calls
 # ---------------------------------------------------------------------------
 
+class _GeminiClient(GeminiClient):
+    def __init__(self, *, impersonate, **kwargs):
+        super().__init__(impersonate=impersonate, **kwargs)
+        self._impersonate = impersonate
+
+    async def init(self, *args, **kwargs):
+        # The SDK consumes this setting when it creates the HTTP session.
+        if not self._running:
+            self.kwargs["impersonate"] = self._impersonate
+        await super().init(*args, **kwargs)
+        # gemini_webapi can replace its HTTP session on a stream retry.
+        _patch_client(self)
+
+
 async def _new_client():
     """Create, authenticate and patch a GeminiClient for the resolved cookie jar."""
-    from gemini_webapi import GeminiClient
-
-    cookies = _resolve_cookies()
+    cookies = await asyncio.wait_for(asyncio.to_thread(_resolve_cookies), timeout=30)
     psid = cookies.get("__Secure-1PSID")
     if not psid:
         raise RuntimeError("Resolved Gemini cookies are missing __Secure-1PSID")
@@ -477,7 +496,7 @@ async def _new_client():
     account_index = int(os.environ.get("GEMINI_ACCOUNT_INDEX", "0"))
     if account_index:
         logger.info("Using Google account index: %d", account_index)
-    client = GeminiClient(
+    client = _GeminiClient(
         secure_1psid=psid,
         secure_1psidts=psidts,
         account_index=account_index,
@@ -485,16 +504,25 @@ async def _new_client():
     )
     _apply_cookies(client, cookies)
     watchdog_timeout = float(os.environ.get("GEMINI_WATCHDOG_TIMEOUT", "180"))
-    await client.init(timeout=300, watchdog_timeout=watchdog_timeout, auto_close=False, auto_refresh=True)
-    _patch_client(client)
+    try:
+        await asyncio.wait_for(
+            client.init(timeout=300, watchdog_timeout=watchdog_timeout, auto_close=False, auto_refresh=True),
+            timeout=30,
+        )
+    except (Exception, asyncio.CancelledError):
+        await client.close()
+        raise
     return client
 
 
 @asynccontextmanager
 async def app_lifespan(server):
-    client = await _new_client()
-    yield {"gemini_client": client, "chat_sessions": {}}
-    await client.close()
+    state = {"gemini_client": None, "client_lock": asyncio.Lock(), "chat_sessions": {}}
+    try:
+        yield state
+    finally:
+        if state["gemini_client"] is not None:
+            await state["gemini_client"].close()
 
 
 mcp = FastMCP("gemini-webapi-mcp", lifespan=app_lifespan)
@@ -503,20 +531,29 @@ mcp = FastMCP("gemini-webapi-mcp", lifespan=app_lifespan)
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _get_client(ctx: Context):
-    return ctx.request_context.lifespan_context["gemini_client"]
+async def _get_client(ctx: Context):
+    state = ctx.request_context.lifespan_context
+    if state["gemini_client"] is None:
+        async with state["client_lock"]:
+            if state["gemini_client"] is None:
+                state["gemini_client"] = await _new_client()
+    return state["gemini_client"]
 
 
 def _get_sessions(ctx: Context) -> dict:
     return ctx.request_context.lifespan_context["chat_sessions"]
 
 
-_image_mode = False
 _image_lock = asyncio.Lock()
 
-# Populated by _patched_parse hook during StreamGenerate response parsing.
-_image_tokens: dict[str, str] = {}   # preview_url -> download_token
-_last_metadata: list = []             # [cid, rid, rcid, ...] from last response
+
+@dataclass
+class _ImageGeneration:
+    tokens: dict[str, str] = field(default_factory=dict)
+    metadata: list = field(default_factory=list)
+
+
+_image_generation: ContextVar[_ImageGeneration | None] = ContextVar("image_generation", default=None)
 
 
 def _patch_client(gemini_client):
@@ -526,6 +563,10 @@ def _patch_client(gemini_client):
     2. Use registered model ids (gemini-auto / gemini-4-hydrogen) and browser headers.
     3. Intercept response parsing to capture image download tokens for c8o8Fe RPC.
     """
+    http = gemini_client.client  # curl_cffi.AsyncSession
+    if getattr(http, "_gemini_mcp_patched", False):
+        return
+
     _IMAGE_MODEL_ID = os.environ.get(
         "GEMINI_IMAGE_MODEL_ID", _GEMINI_MODELS[DEFAULT_IMAGE_MODEL]["model_id"]
     )
@@ -548,18 +589,17 @@ def _patch_client(gemini_client):
         68: 2,
     }
 
-    http = gemini_client.client  # curl_cffi.AsyncSession
     _orig_request = http.request
     _session_uuid = str(uuid.uuid4()).upper()
 
     async def patched_request(method, url, **kwargs):
-        global _image_mode
         if method == "POST" and "StreamGenerate" in str(url):
+            image_mode = _image_generation.get() is not None
             headers = dict(kwargs.get("headers") or {})
             req_uuid = str(uuid.uuid4()).upper()
             language = os.environ.get("GEMINI_LANGUAGE", "en")
 
-            if _image_mode and not _NO_REMAP:
+            if image_mode and not _NO_REMAP:
                 model_id, capacity, model_number = (
                     _IMAGE_MODEL_ID,
                     _IMAGE_MODEL_CAPACITY,
@@ -596,7 +636,7 @@ def _patch_client(gemini_client):
                     if len(inner) < 81:
                         inner.extend([None] * (81 - len(inner)))
 
-                    if _image_mode:
+                    if image_mode:
                         body_params = dict(_IMAGE_BODY_PARAMS)
                         body_params[1] = [language]
                     else:
@@ -621,7 +661,7 @@ def _patch_client(gemini_client):
                     inner[79] = model_number
                     inner[80] = 1
 
-                    if _image_mode:
+                    if image_mode:
                         file_data = inner[0][3] if isinstance(inner[0], list) and len(inner[0]) > 3 else None
                         if file_data and isinstance(file_data, list):
                             _MIME_MAP = {
@@ -657,7 +697,13 @@ def _patch_client(gemini_client):
         return await _orig_request(method, url, **kwargs)
 
     http.request = patched_request
+    http._gemini_mcp_patched = True
+    _patch_image_parsers()
+    logger.info("Patched GeminiClient with browser-compatible parameters")
 
+
+@cache
+def _patch_image_parsers():
     # --- Patch _parse_generated_images for new dict-based response format ---
     # Google changed response structure: [12][7][0] (list) -> [12][0]["8"] (dict).
     # See HanaokaYuzu/Gemini-API issues #229, #260, #264.
@@ -693,8 +739,9 @@ def _patch_client(gemini_client):
                 title = url_arr[2] or "[Generated Image]"
                 token = url_arr[4] if len(url_arr) > 4 else None
                 if url and isinstance(url, str) and url.startswith("http"):
-                    if token:
-                        _image_tokens[url] = token
+                    generation = _image_generation.get()
+                    if generation is not None and token:
+                        generation.tokens[url] = token
                     # Force a download timeout so image.save()'s CDN fetch of the
                     # full-size (=s0) image can never hang the call forever.
                     sk = dict(session_kwargs or {})
@@ -719,6 +766,10 @@ def _patch_client(gemini_client):
     # --- Wrap parse_response_by_frame to capture image download tokens ---
     def _patched_parse(buffer):
         parts, remaining = _orig_parse(buffer)
+        generation = _image_generation.get()
+        if generation is None:
+            return parts, remaining
+        metadata = generation.metadata
         for part in parts:
             inner_json_str = get_nested_value(part, [2])
             if not inner_json_str:
@@ -728,28 +779,27 @@ def _patch_client(gemini_client):
                 # Capture conversation metadata (cid/rid)
                 m_data = get_nested_value(part_json, [1])
                 if isinstance(m_data, list) and len(m_data) >= 2 and m_data[0]:
-                    if len(_last_metadata) >= 3:
-                        _last_metadata[0] = m_data[0]
-                        _last_metadata[1] = m_data[1]
+                    if len(metadata) >= 3:
+                        metadata[0] = m_data[0]
+                        metadata[1] = m_data[1]
                     else:
-                        _last_metadata.clear()
-                        _last_metadata.extend(m_data)
+                        metadata[:] = m_data
                 # Capture image download tokens + rcid from candidates
                 candidates = get_nested_value(part_json, [4], [])
                 for cand in candidates:
                     rcid = get_nested_value(cand, [0])
                     if rcid and isinstance(rcid, str) and rcid.startswith("rc_"):
-                        if len(_last_metadata) >= 2:
-                            if len(_last_metadata) == 2:
-                                _last_metadata.append(rcid)
+                        if len(metadata) >= 2:
+                            if len(metadata) == 2:
+                                metadata.append(rcid)
                             else:
-                                _last_metadata[2] = rcid
+                                metadata[2] = rcid
                     # Old format: [12][7][0]
                     for gid in get_nested_value(cand, [12, 7, 0], []):
                         url = get_nested_value(gid, [0, 3, 3])
                         token = get_nested_value(gid, [0, 3, 5])
                         if url and token:
-                            _image_tokens[url] = token
+                            generation.tokens[url] = token
                     # New dict format: [12][0]["8"]
                     val12 = get_nested_value(cand, [12])
                     if isinstance(val12, list) and val12 and isinstance(val12[0], dict):
@@ -758,13 +808,12 @@ def _patch_client(gemini_client):
                             if isinstance(url_arr, list) and len(url_arr) >= 5:
                                 url, token = url_arr[3], url_arr[4]
                                 if url and token:
-                                    _image_tokens[url] = token
+                                    generation.tokens[url] = token
             except Exception:
                 pass
         return parts, remaining
 
     _gwc.parse_response_by_frame = _patched_parse
-    logger.info("Patched GeminiClient with browser-compatible parameters")
 
 
 async def _save_generated_image(image, client, filename: str, full_size: bool):
@@ -792,8 +841,8 @@ def _handle_error(e: Exception) -> str:
             "Error: Authentication failed. Cookies may have expired. "
             "Re-login to gemini.google.com in Chrome or Brave, then call gemini_reset."
         )
-    if isinstance(e, RequestTimeoutError):
-        return "Error: Request timed out. Try again or use a lighter model."
+    if isinstance(e, (TimeoutError, RequestTimeoutError)):
+        return "Error: O Gemini excedeu o tempo limite. Tente novamente."
     if isinstance(e, APIError):
         return f"Error: Gemini API error — {e}"
     return f"Error: {type(e).__name__} — {e}"
@@ -910,8 +959,8 @@ async def gemini_start_chat(
         JSON with session_id to use in subsequent gemini_chat calls.
     """
     try:
-        client = _get_client(ctx)
         resolved_model = _resolve_model(model)
+        client = await _get_client(ctx)
         chat = client.start_chat(model=resolved_model)
         session_id = str(uuid.uuid4())[:8]
         _get_sessions(ctx)[session_id] = chat
@@ -954,18 +1003,18 @@ async def gemini_chat(
         also includes the model's reasoning process.
     """
     try:
-        client = _get_client(ctx)
-
         if session_id:
             sessions = _get_sessions(ctx)
             chat = sessions.get(session_id)
             if not chat:
                 return f"Error: Session '{session_id}' not found. Start a new one with gemini_start_chat."
-            response = await chat.send_message(prompt)
+            generation = chat.send_message(prompt)
         else:
-            response = await client.generate_content(
-                prompt, model=_resolve_model(model)
-            )
+            resolved_model = _resolve_model(model)
+            client = await _get_client(ctx)
+            generation = client.generate_content(prompt, model=resolved_model)
+
+        response = await asyncio.wait_for(generation, timeout=TEXT_TIMEOUT)
 
         text = response.text or "(empty response)"
         thoughts = response.thoughts
@@ -1017,11 +1066,9 @@ async def gemini_generate_image(
     Returns:
         JSON with generated image paths, conversation_id for continuation, or an error message.
     """
-    global _image_mode
     import time
     t0 = time.monotonic()
     try:
-        client = _get_client(ctx)
         resolved_model = _resolve_model(model or DEFAULT_IMAGE_MODEL)
 
         # Validate input files
@@ -1033,10 +1080,12 @@ async def gemini_generate_image(
                     return f"Error: File not found — {p}"
                 resolved_files.append(str(p))
 
+        client = await _get_client(ctx)
         chat = None
+        generation = _ImageGeneration()
         async with _image_lock:
             t = _stage("acquired image lock", t0)
-            _image_mode = True
+            context_token = _image_generation.set(generation)
             try:
                 if conversation_id:
                     chat = client.start_chat(
@@ -1059,17 +1108,17 @@ async def gemini_generate_image(
                     "via the library (the browser is usually faster). Try again."
                 )
             finally:
-                _image_mode = False
+                _image_generation.reset(context_token)
             _stage("generate_content returned", t)
 
         if not response.images:
             return response.text or "No images were generated. Try rephrasing your prompt."
 
         # --- Try to get 2x download URLs via c8o8Fe RPC ---
-        # Always prefer _last_metadata from monkey-patched response parsing
+        # Prefer metadata from response parsing
         # (captures raw stream data needed for c8o8Fe). Fall back to chat metadata.
-        if _last_metadata and _last_metadata[0]:
-            metadata = list(_last_metadata)
+        if generation.metadata and generation.metadata[0]:
+            metadata = generation.metadata
         elif chat:
             metadata = [chat.cid or "", chat.rid or "", chat.rcid or ""]
         else:
@@ -1077,14 +1126,13 @@ async def gemini_generate_image(
         download_urls: dict[int, str] = {}
         if not _SKIP_2X:
             for i, image in enumerate(response.images):
-                token = _image_tokens.pop(image.url, None)
+                token = generation.tokens.get(image.url)
                 if token and metadata:
                     logger.info("Requesting 2x download URL for image %d...", i)
                     dl_url = await _fetch_download_url(client, token, prompt, metadata, i)
                     if dl_url:
                         download_urls[i] = dl_url
                         logger.info("Got 2x download URL for image %d", i)
-        _image_tokens.clear()  # clean up any leftover tokens
         t = _stage("c8o8Fe (2x url) done", t)
 
         IMAGES_DIR.mkdir(parents=True, exist_ok=True)
@@ -1187,9 +1235,11 @@ async def gemini_upload_file(
         if not p.exists():
             return f"Error: File not found — {p}"
 
-        client = _get_client(ctx)
-        response = await client.generate_content(
-            prompt, model=_resolve_model(model), files=[str(p)]
+        resolved_model = _resolve_model(model)
+        client = await _get_client(ctx)
+        response = await asyncio.wait_for(
+            client.generate_content(prompt, model=resolved_model, files=[str(p)]),
+            timeout=TEXT_TIMEOUT,
         )
         return response.text or "(empty response)"
 
@@ -1228,12 +1278,42 @@ async def gemini_analyze_url(
         Gemini's analysis of the URL content.
     """
     try:
-        client = _get_client(ctx)
+        resolved_model = _resolve_model(model)
+        client = await _get_client(ctx)
         full_prompt = f"{prompt}\n\n{url}"
-        response = await client.generate_content(
-            full_prompt, model=_resolve_model(model)
+        response = await asyncio.wait_for(
+            client.generate_content(full_prompt, model=resolved_model),
+            timeout=TEXT_TIMEOUT,
         )
         return response.text or "(empty response)"
+    except Exception as e:
+        return _handle_error(e)
+
+
+@mcp.tool(
+    name="gemini_usage",
+    annotations={
+        "title": "Gemini Usage Quota",
+        "readOnlyHint": True,
+        "destructiveHint": False,
+        "idempotentHint": False,
+        "openWorldHint": True,
+    },
+)
+async def gemini_usage(ctx: Context) -> str:
+    """Read the signed-in Gemini web usage meter (short ~5h compute window).
+
+    Calls BardChatUi CheckGeminiQuota (rpcid qpEbW). The official /usage
+    weekly bar is a separate hop and is returned as weekly=null in v1.
+
+    Returns:
+        JSON with percent_used, used, remaining, limit, resets_at,
+        resets_at_unix, window (short|weekly), and weekly (object or null).
+    """
+    try:
+        client = await _get_client(ctx)
+        snapshot = await fetch_quota(client)
+        return json.dumps(snapshot, ensure_ascii=False)
     except Exception as e:
         return _handle_error(e)
 
@@ -1257,10 +1337,13 @@ async def gemini_reset(ctx: Context) -> str:
         Confirmation message or error.
     """
     try:
-        old = _get_client(ctx)
-        await old.close()
-        new_client = await _new_client()
-        ctx.request_context.lifespan_context["gemini_client"] = new_client
+        state = ctx.request_context.lifespan_context
+        async with state["client_lock"]:
+            old = state["gemini_client"]
+            state["gemini_client"] = await _new_client()
+            state["chat_sessions"].clear()
+            if old is not None:
+                await old.close()
         return "Gemini client re-initialised with fresh cookies."
 
     except Exception as e:

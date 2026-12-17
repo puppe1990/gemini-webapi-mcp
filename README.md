@@ -31,11 +31,13 @@ This fork adds:
 - **Image CDN downloads (HTTP 403 fix).** `GeneratedImage.cookies` was coerced to a plain `dict` by Pydantic, making `Image.save()` rebuild every cookie under `.google.com` and leak `OSID`/`COMPASS` to the `lh3.google.com` redirect hop. The server now passes the client's domain-scoped `Cookies` jar explicitly to `image.save()`.
 - **Watermark noise floor.** Reverse-alpha removal now ignores fitted opacity below `0.05` so clean images are not touched (measured real marks are `0.18–0.50`). The stale watermark tests were rewritten against the current shape-based API.
 - **Python 3.12 pin** (`.python-version`) because `orjson 3.11.9` fails to build on Python 3.15.
+- **Text request deadline.** `GEMINI_TEXT_TIMEOUT` configures the total time allowed for chat, file analysis and URL analysis, including retries. It defaults to 180 seconds.
+- **Usage quota.** `gemini_usage` reads the short (~5h) compute meter via BardChatUi `CheckGeminiQuota` (`rpcid qpEbW`). The official `/usage` weekly bar is a separate hop and is returned as `weekly: null` in v1.
 
 Run tests:
 
 ```bash
-uv run --with pytest pytest -q   # 13 passed
+uv run --with pytest pytest -q
 ```
 
 Fork: https://github.com/puppe1990/gemini-webapi-mcp · Upstream: https://github.com/AndyShaman/gemini-webapi-mcp
@@ -235,6 +237,7 @@ Gemini добавляет sparkle-метку (четырёхконечную з�
 | `gemini_analyze_url` | Анализ URL — YouTube-видео, веб-страницы, статьи |
 | `gemini_chat` | Текстовый чат (одиночный или multi-turn) |
 | `gemini_start_chat` | Начать multi-turn сессию |
+| `gemini_usage` | Квота использования (окно ~5 ч; `weekly` = null в v1) |
 | `gemini_reset` | Переинициализация клиента при ошибках авторизации |
 
 ## Модели
@@ -495,6 +498,7 @@ The only calibrated invariant is the star shape in `src/gemini_webapi_mcp/assets
 | `gemini_analyze_url` | Analyze URLs — YouTube videos, webpages, articles |
 | `gemini_chat` | Text chat (single or multi-turn) |
 | `gemini_start_chat` | Start a multi-turn session |
+| `gemini_usage` | Usage quota (short ~5h compute window; `weekly` is null in v1) |
 | `gemini_reset` | Re-initialize client on auth errors |
 
 ## Models

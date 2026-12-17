@@ -1,6 +1,6 @@
 ---
 name: gemini-mcp
-description: Use Google Gemini for image generation, text chat, file analysis, URL/YouTube analysis, and multi-turn conversations via MCP. Triggers on requests to generate images with Gemini, chat with Gemini, analyze files/URLs/videos with Gemini, use Gemini models, or when user asks to create/edit images and needs prompting guidance. Do NOT use for DALL-E, Midjourney, Stable Diffusion, or OpenAI image generation.
+description: Use Google Gemini for image generation, text chat, file analysis, URL/YouTube analysis, multi-turn conversations, and usage quota via MCP. Triggers on requests to generate images with Gemini, chat with Gemini, analyze files/URLs/videos with Gemini, check Gemini usage/quota, use Gemini models, or when user asks to create/edit images and needs prompting guidance. Do NOT use for DALL-E, Midjourney, Stable Diffusion, or OpenAI image generation.
 ---
 
 # Gemini MCP Skill
@@ -53,6 +53,11 @@ gemini_upload_file(file_path="/path/to/doc.pdf", prompt="Summarize key points")
 **Analyze URL/YouTube:**
 ```
 gemini_analyze_url(url="https://youtube.com/watch?v=...", prompt="Summarize this video")
+```
+
+**Usage quota (short ~5h compute meter):**
+```
+gemini_usage()
 ```
 
 ## Key Facts
