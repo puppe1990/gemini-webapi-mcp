@@ -13,6 +13,7 @@ import re
 import sys
 import uuid
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -114,7 +115,6 @@ def test_unknown_model_error_includes_received_value_and_expected_names():
 def test_patched_request_upgrades_stream_generate_shape(monkeypatch):
     monkeypatch.setenv("GEMINI_LANGUAGE", "pt")
     monkeypatch.delenv("GEMINI_NO_REMAP", raising=False)
-    monkeypatch.setattr(S, "_image_mode", False)
     gemini_client, captured = _patch_with_fake_session()
     params, headers, data = _client_request()
 
@@ -165,11 +165,14 @@ def test_patched_request_preserves_image_mode_shape(monkeypatch):
     monkeypatch.setenv("GEMINI_LANGUAGE", "pt")
     monkeypatch.delenv("GEMINI_NO_REMAP", raising=False)
     monkeypatch.delenv("GEMINI_IMAGE_MODEL_ID", raising=False)
-    monkeypatch.setattr(S, "_image_mode", True)
     gemini_client, captured = _patch_with_fake_session()
     params, headers, data = _client_request("gemini-3.0-flash-thinking")
 
-    _call_stream(gemini_client, params, headers, data)
+    token = S._image_generation.set(S._ImageGeneration())
+    try:
+        _call_stream(gemini_client, params, headers, data)
+    finally:
+        S._image_generation.reset(token)
 
     kwargs = captured[0]["kwargs"]
     _assert_model_header(
@@ -187,8 +190,7 @@ def test_patched_request_preserves_image_mode_shape(monkeypatch):
     assert inner[59] == json.loads(kwargs["headers"]["x-goog-ext-525005358-jspb"])[0]
 
 
-def test_patched_request_leaves_batchexecute_untouched(monkeypatch):
-    monkeypatch.setattr(S, "_image_mode", False)
+def test_patched_request_leaves_batchexecute_untouched():
     gemini_client, captured = _patch_with_fake_session()
     params = {"rpcids": "ESY5D", "rt": "c"}
     headers = {"x-test": "1"}
@@ -212,36 +214,26 @@ def test_patched_request_leaves_batchexecute_untouched(monkeypatch):
 
 
 def test_new_client_uses_chrome145_and_long_watchdog(monkeypatch):
-    import gemini_webapi
-
-    created = []
-    patches = []
-
     class FakeClient:
         def __init__(self, **kwargs):
             self.kwargs = kwargs
             self.init_kwargs = None
-            created.append(self)
 
         async def init(self, **kwargs):
             self.init_kwargs = kwargs
 
     monkeypatch.setattr(S, "_resolve_cookies", lambda: {"__Secure-1PSID": "psid", "__Secure-1PSIDTS": "ts"})
     monkeypatch.setattr(S, "_apply_cookies", lambda client, cookies: None)
-    monkeypatch.setattr(S, "_patch_client", lambda client: patches.append(client))
-    monkeypatch.setattr(gemini_webapi, "GeminiClient", FakeClient)
+    monkeypatch.setattr(S, "_GeminiClient", FakeClient)
     monkeypatch.delenv("GEMINI_ACCOUNT_INDEX", raising=False)
 
     client = asyncio.run(S._new_client())
 
     assert client.kwargs["impersonate"] == "chrome145"
     assert client.init_kwargs["watchdog_timeout"] >= 180
-    assert patches == [client]
 
 
 def test_new_client_reads_watchdog_timeout_env(monkeypatch):
-    import gemini_webapi
-
     class FakeClient:
         def __init__(self, **kwargs):
             self.kwargs = kwargs
@@ -252,11 +244,100 @@ def test_new_client_reads_watchdog_timeout_env(monkeypatch):
 
     monkeypatch.setattr(S, "_resolve_cookies", lambda: {"__Secure-1PSID": "psid", "__Secure-1PSIDTS": "ts"})
     monkeypatch.setattr(S, "_apply_cookies", lambda client, cookies: None)
-    monkeypatch.setattr(S, "_patch_client", lambda client: None)
-    monkeypatch.setattr(gemini_webapi, "GeminiClient", FakeClient)
+    monkeypatch.setattr(S, "_GeminiClient", FakeClient)
     monkeypatch.delenv("GEMINI_ACCOUNT_INDEX", raising=False)
     monkeypatch.setenv("GEMINI_WATCHDOG_TIMEOUT", "240")
 
     client = asyncio.run(S._new_client())
 
     assert client.init_kwargs["watchdog_timeout"] == 240
+
+
+def test_reconnected_client_patches_each_http_session(monkeypatch):
+    impersonations = []
+
+    async def init(client):
+        if not client._running:
+            impersonations.append(client.kwargs.pop("impersonate"))
+            client.client = SimpleNamespace(request=lambda *args: None)
+            client._running = True
+
+    monkeypatch.setattr(S.GeminiClient, "init", init)
+
+    async def exercise():
+        client = S._GeminiClient(impersonate="chrome145")
+        await client.init()
+        first_request = client.client.request
+        assert client.client._gemini_mcp_patched
+        await client.init()
+        assert client.client.request is first_request
+        client._running = False
+        await client.init()
+        assert client.client.request is not first_request
+        assert client.client._gemini_mcp_patched
+
+    asyncio.run(exercise())
+    assert impersonations == ["chrome145", "chrome145"]
+
+
+def test_pending_image_does_not_change_parallel_chat_request():
+    client, captured = _patch_with_fake_session()
+    url = "https://gemini.google.com/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate"
+
+    async def send_request():
+        params, headers, data = _client_request()
+        await client.client.request("POST", url, params=params, headers=headers, data=data)
+
+    async def exercise():
+        generating = asyncio.Event()
+        chat_done = asyncio.Event()
+
+        async def image_request():
+            token = S._image_generation.set(S._ImageGeneration())
+            try:
+                generating.set()
+                await chat_done.wait()
+                await send_request()
+            finally:
+                S._image_generation.reset(token)
+
+        image = asyncio.create_task(image_request())
+        await generating.wait()
+        await send_request()
+        chat_done.set()
+        await image
+
+    asyncio.run(exercise())
+    bodies = [json.loads(request["kwargs"]["data"]["f.req"]) for request in captured]
+    modes = [json.loads(body[1])[68] for body in bodies]
+    assert modes == [1, 2]
+
+
+def test_failed_reset_preserves_client_and_chat_sessions(monkeypatch):
+    original = SimpleNamespace(close=AsyncMock())
+    replacement = SimpleNamespace(close=AsyncMock())
+    create = AsyncMock(side_effect=[original, RuntimeError("test login failure"), replacement])
+    monkeypatch.setattr(S, "_new_client", create)
+
+    async def exercise():
+        async with S.app_lifespan(None) as state:
+            create.assert_not_awaited()
+            ctx = SimpleNamespace(request_context=SimpleNamespace(lifespan_context=state))
+            clients = await asyncio.gather(S._get_client(ctx), S._get_client(ctx))
+            assert clients == [original, original]
+            create.assert_awaited_once()
+            session = object()
+            state["chat_sessions"]["test"] = session
+
+            assert "test login failure" in await S.gemini_reset(ctx)
+            assert await S._get_client(ctx) is original
+            assert state["chat_sessions"]["test"] is session
+            original.close.assert_not_awaited()
+
+            assert "fresh cookies" in await S.gemini_reset(ctx)
+            assert await S._get_client(ctx) is replacement
+            assert not state["chat_sessions"]
+            original.close.assert_awaited_once()
+        replacement.close.assert_awaited_once()
+
+    asyncio.run(exercise())
