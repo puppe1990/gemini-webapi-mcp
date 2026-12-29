@@ -270,9 +270,9 @@ async def gemini_analyze_url(
     },
 )
 async def gemini_usage(ctx: Context) -> str:
-    """Read the signed-in Gemini web usage meter (short ~5h compute window).
+    """Read the signed-in Gemini web usage meter (5h window + weekly bar).
 
-    Example: gemini_usage() → {"percent_used": 16, "limit": 1200, ...}
+    Example: gemini_usage() → {"percent_used": 16, "limit": 1200, "weekly": {...}}
     """
     try:
         client = await _get_client(ctx)

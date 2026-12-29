@@ -1,11 +1,11 @@
-"""CheckGeminiQuota (rpcid qpEbW) is the v1 usage hop.
+"""CheckGeminiQuota (rpcid qpEbW) is the short ~5h hop.
 
 Live Plus (2026-12-17) returned one 5h row:
   [[null, 2], 2, 16, [1797519118, 845462000], 1200, 1001]
 percent 16 matches the /usage "Uso atual 17%" bar after rounding
 (199/1200). r[4]/r[5] are limit/remaining; when r[4] >= r[5] they are
-swapped relative to Gemini-Usage-Meter comments. Weekly 1% is not in
-this RPC — v1 reports weekly as null.
+swapped relative to Gemini-Usage-Meter comments. Weekly comes from
+jSf9Qc UsagePageSurface (kind 2, limit at index 6).
 """
 
 import asyncio
@@ -125,6 +125,19 @@ def _fake_client(resp, *, access_token="token"):
     return client, http
 
 
+def _fake_client_seq(*resps, access_token="token"):
+    http = SimpleNamespace(post=AsyncMock(side_effect=list(resps)), calls=None)
+    client = SimpleNamespace(
+        _reqid=1,
+        build_label="boq_gemini-web-uiserver_20261216.15_p0",
+        session_id="8725088628323841235",
+        access_token=access_token,
+        account_index=0,
+        client=http,
+    )
+    return client, http
+
+
 def test_fetch_quota_posts_compute_qpEbW(monkeypatch):
     monkeypatch.setenv("GEMINI_LANGUAGE", "pt")
     client, http = _fake_client(_FakeResp(200, LIVE_BODY))
@@ -133,8 +146,7 @@ def test_fetch_quota_posts_compute_qpEbW(monkeypatch):
 
     assert snapshot["percent_used"] == 16
     assert snapshot["weekly"] is None
-    http.post.assert_awaited_once()
-    args, kwargs = http.post.await_args
+    args, kwargs = http.post.await_args_list[0]
     assert args[0].endswith("/_/BardChatUi/data/batchexecute")
     assert kwargs["params"]["rpcids"] == "qpEbW"
     assert kwargs["params"]["hl"] == "pt"
@@ -142,7 +154,7 @@ def test_fetch_quota_posts_compute_qpEbW(monkeypatch):
     assert kwargs["params"]["f.sid"] == "8725088628323841235"
     assert kwargs["params"]["source-path"] == "/app"
     assert kwargs["data"]["f.req"] == '[[["qpEbW","[[[1,2]]]",null,"generic"]]]'
-    assert client._reqid == 100001
+    assert client._reqid == 200001
 
 
 def test_fetch_quota_http_error_includes_status_and_omits_access_token():
@@ -154,6 +166,45 @@ def test_fetch_quota_http_error_includes_status_and_omits_access_token():
     assert "SECRET_AT" not in str(caught.value)
     assert "at=" not in str(caught.value)
     http.post.assert_awaited_once()
+
+
+def test_fetch_quota_overlays_weekly_from_usage_page(monkeypatch):
+    monkeypatch.setenv("GEMINI_LANGUAGE", "pt")
+    client, http = _fake_client_seq(
+        _FakeResp(200, LIVE_BODY),
+        _FakeResp(200, LIVE_USAGE_BODY),
+    )
+
+    snapshot = asyncio.run(Q.fetch_quota(client, now=NOW))
+
+    assert snapshot["percent_used"] == 16
+    assert snapshot["limit"] == 1200
+    assert snapshot["weekly"]["percent_used"] == 5
+    assert snapshot["weekly"]["limit"] == 24192
+    assert snapshot["weekly"]["remaining"] == 23052
+    assert snapshot["weekly"]["window"] == "weekly"
+    assert http.post.await_count == 2
+    first, second = http.post.await_args_list
+    assert first.kwargs["params"]["rpcids"] == "qpEbW"
+    assert first.kwargs["params"]["source-path"] == "/app"
+    assert second.kwargs["params"]["rpcids"] == "jSf9Qc"
+    assert second.kwargs["params"]["source-path"] == "/usage"
+    assert second.kwargs["data"]["f.req"] == '[[["jSf9Qc","[]",null,"generic"]]]'
+    assert "SECRET_AT" not in str(snapshot)
+
+
+def test_fetch_quota_keeps_weekly_null_when_usage_page_fails():
+    client, http = _fake_client_seq(
+        _FakeResp(200, LIVE_BODY),
+        _FakeResp(400, "nope"),
+    )
+
+    snapshot = asyncio.run(Q.fetch_quota(client, now=NOW))
+
+    assert snapshot["percent_used"] == 16
+    assert snapshot["limit"] == 1200
+    assert snapshot["weekly"] is None
+    assert http.post.await_count == 2
 
 
 def test_gemini_usage_retries_once_after_permission_denied(monkeypatch):
@@ -289,3 +340,68 @@ def test_quota_cli_error_omits_cookie_secrets(monkeypatch, capsys):
     assert "SAPISID" not in err
     assert "SID=" not in err
     assert "gemini.google.com" in err
+
+
+# Live Plus /usage (2026-12-29): jSf9Qc kind 2 is weekly; limit lives at index 6.
+LIVE_USAGE_WEEKLY = [23052, 0.04708978, 2, [[1798671118, 845572000]], None, None, 24192]
+LIVE_USAGE_SHORT = [1179, 0.02, 1, [[1798563118, 845462000]], None, None, 1200]
+LIVE_USAGE_OTHER = [15, 0, 6, None, None, [[1798640131, 461474000], 22], 15]
+LIVE_USAGE_PAYLOAD = [4, [LIVE_USAGE_WEEKLY, LIVE_USAGE_SHORT, LIVE_USAGE_OTHER], False]
+LIVE_USAGE_BODY = ")]}'\n\n" + json.dumps(
+    [
+        [
+            "wrb.fr",
+            "jSf9Qc",
+            json.dumps(LIVE_USAGE_PAYLOAD, separators=(",", ":")),
+            None,
+            None,
+            None,
+            "generic",
+        ]
+    ],
+    separators=(",", ":"),
+)
+
+
+def test_parse_usage_page_row_reads_kind_2_as_weekly():
+    parsed = Q.parse_usage_page_row(LIVE_USAGE_WEEKLY, now=NOW)
+    assert parsed["window"] == "weekly"
+    assert parsed["percent_used"] == 5
+    assert parsed["remaining"] == 23052
+    assert parsed["limit"] == 24192
+    assert parsed["used"] == 1140
+    assert parsed["resets_at_unix"] == 1798671118
+    assert parsed["resets_at"] == "2026-12-30T22:51:58Z"
+
+
+def test_parse_usage_page_row_error_includes_received_value():
+    with pytest.raises(ValueError, match=r"received 'nope'"):
+        Q.parse_usage_page_row("nope", now=NOW)
+
+
+def test_parse_usage_page_response_picks_kind_2_and_ignores_other_rows():
+    weekly = Q.parse_usage_page_response(LIVE_USAGE_BODY, now=NOW)
+    assert weekly["window"] == "weekly"
+    assert weekly["percent_used"] == 5
+    assert weekly["limit"] == 24192
+    assert weekly["remaining"] == 23052
+    assert weekly["used"] == 1140
+
+
+def test_parse_usage_page_response_returns_none_without_weekly_row():
+    payload = [4, [LIVE_USAGE_SHORT, LIVE_USAGE_OTHER], False]
+    body = ")]}'\n\n" + json.dumps(
+        [
+            [
+                "wrb.fr",
+                "jSf9Qc",
+                json.dumps(payload, separators=(",", ":")),
+                None,
+                None,
+                None,
+                "generic",
+            ]
+        ],
+        separators=(",", ":"),
+    )
+    assert Q.parse_usage_page_response(body, now=NOW) is None
