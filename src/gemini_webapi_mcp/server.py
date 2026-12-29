@@ -26,7 +26,7 @@ from typing import Optional
 from gemini_webapi import GeminiClient
 from mcp.server.fastmcp import FastMCP, Context
 
-from gemini_webapi_mcp.quota import fetch_quota
+from gemini_webapi_mcp.quota import QuotaRpcError, fetch_quota
 
 # ---------------------------------------------------------------------------
 # Logging (stderr only — stdout reserved for MCP stdio transport)
@@ -506,7 +506,12 @@ async def _new_client():
     watchdog_timeout = float(os.environ.get("GEMINI_WATCHDOG_TIMEOUT", "180"))
     try:
         await asyncio.wait_for(
-            client.init(timeout=300, watchdog_timeout=watchdog_timeout, auto_close=False, auto_refresh=True),
+            client.init(
+                timeout=watchdog_timeout,
+                watchdog_timeout=watchdog_timeout,
+                auto_close=False,
+                auto_refresh=True,
+            ),
             timeout=30,
         )
     except (Exception, asyncio.CancelledError):
@@ -538,6 +543,37 @@ async def _get_client(ctx: Context):
             if state["gemini_client"] is None:
                 state["gemini_client"] = await _new_client()
     return state["gemini_client"]
+
+
+async def _invalidate_client(ctx: Context) -> None:
+    state = ctx.request_context.lifespan_context
+    async with state["client_lock"]:
+        old = state["gemini_client"]
+        state["gemini_client"] = None
+        state["chat_sessions"].clear()
+        if old is not None:
+            try:
+                await old.close()
+            except Exception:
+                logger.warning("closing stale Gemini client failed", exc_info=True)
+
+
+def _is_stale_transport(exc: Exception) -> bool:
+    from gemini_webapi import RequestTimeoutError
+
+    if isinstance(exc, (TimeoutError, RequestTimeoutError)):
+        return True
+    msg = str(exc)
+    return "curl: (28)" in msg or "Operation too slow" in msg
+
+
+async def _await_text(ctx: Context, generation):
+    try:
+        return await asyncio.wait_for(generation, timeout=TEXT_TIMEOUT)
+    except Exception as exc:
+        if _is_stale_transport(exc):
+            await _invalidate_client(ctx)
+        raise
 
 
 def _get_sessions(ctx: Context) -> dict:
@@ -1014,7 +1050,7 @@ async def gemini_chat(
             client = await _get_client(ctx)
             generation = client.generate_content(prompt, model=resolved_model)
 
-        response = await asyncio.wait_for(generation, timeout=TEXT_TIMEOUT)
+        response = await _await_text(ctx, generation)
 
         text = response.text or "(empty response)"
         thoughts = response.thoughts
@@ -1237,9 +1273,9 @@ async def gemini_upload_file(
 
         resolved_model = _resolve_model(model)
         client = await _get_client(ctx)
-        response = await asyncio.wait_for(
+        response = await _await_text(
+            ctx,
             client.generate_content(prompt, model=resolved_model, files=[str(p)]),
-            timeout=TEXT_TIMEOUT,
         )
         return response.text or "(empty response)"
 
@@ -1281,9 +1317,9 @@ async def gemini_analyze_url(
         resolved_model = _resolve_model(model)
         client = await _get_client(ctx)
         full_prompt = f"{prompt}\n\n{url}"
-        response = await asyncio.wait_for(
+        response = await _await_text(
+            ctx,
             client.generate_content(full_prompt, model=resolved_model),
-            timeout=TEXT_TIMEOUT,
         )
         return response.text or "(empty response)"
     except Exception as e:
@@ -1312,7 +1348,14 @@ async def gemini_usage(ctx: Context) -> str:
     """
     try:
         client = await _get_client(ctx)
-        snapshot = await fetch_quota(client)
+        try:
+            snapshot = await fetch_quota(client)
+        except QuotaRpcError as exc:
+            if exc.code != 7:
+                raise
+            await _invalidate_client(ctx)
+            client = await _get_client(ctx)
+            snapshot = await fetch_quota(client)
         return json.dumps(snapshot, ensure_ascii=False)
     except Exception as e:
         return _handle_error(e)
