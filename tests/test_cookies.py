@@ -7,6 +7,7 @@ must only take cookies the browser would send to gemini.google.com (exact
 foreign-domain sessions such as `.google.com.bd` or scope cookies like SNID
 (/verify).
 """
+
 import os
 import sys
 from http.cookiejar import Cookie, CookieJar

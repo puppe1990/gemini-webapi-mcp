@@ -34,6 +34,12 @@ dependencies = [
     "curl-cffi>=0.14.0",
 ]
 
+[project.optional-dependencies]
+dev = [
+    "pytest>=8",
+    "ruff>=0.9",
+]
+
 [project.scripts]
 gemini-webapi-mcp = "gemini_webapi_mcp:main"
 
@@ -47,3 +53,19 @@ allow-direct-references = true
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/gemini_webapi_mcp"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM"]
+ignore = ["E501"]
+
+[tool.ruff.format]
+quote-style = "double"

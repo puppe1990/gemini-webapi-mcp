@@ -7,6 +7,7 @@ percent 16 matches the /usage "Uso atual 17%" bar after rounding
 swapped relative to Gemini-Usage-Meter comments. Weekly 1% is not in
 this RPC — v1 reports weekly as null.
 """
+
 import asyncio
 import json
 import os
@@ -179,9 +180,7 @@ def test_gemini_usage_retries_once_after_permission_denied(monkeypatch):
 
     async def exercise():
         async with S.app_lifespan(None) as state:
-            ctx = SimpleNamespace(
-                request_context=SimpleNamespace(lifespan_context=state)
-            )
+            ctx = SimpleNamespace(request_context=SimpleNamespace(lifespan_context=state))
             raw = await S.gemini_usage(ctx)
             body = json.loads(raw)
             assert body["limit"] == 15

@@ -6,12 +6,12 @@ then stalls, so gemini_chat hangs. The current browser request uses
 gemini-auto (or gemini-4-hydrogen), an 81-slot payload, hl=pt, the model/UUID
 jspb headers, and a long enough watchdog for the first slow frame.
 """
+
 import asyncio
 import json
 import os
 import re
 import sys
-import uuid
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -222,7 +222,9 @@ def test_new_client_uses_chrome145_and_long_watchdog(monkeypatch):
         async def init(self, **kwargs):
             self.init_kwargs = kwargs
 
-    monkeypatch.setattr(S, "_resolve_cookies", lambda: {"__Secure-1PSID": "psid", "__Secure-1PSIDTS": "ts"})
+    monkeypatch.setattr(
+        S, "_resolve_cookies", lambda: {"__Secure-1PSID": "psid", "__Secure-1PSIDTS": "ts"}
+    )
     monkeypatch.setattr(S, "_apply_cookies", lambda client, cookies: None)
     monkeypatch.setattr(S, "_GeminiClient", FakeClient)
     monkeypatch.delenv("GEMINI_ACCOUNT_INDEX", raising=False)
@@ -243,7 +245,9 @@ def test_new_client_reads_watchdog_timeout_env(monkeypatch):
         async def init(self, **kwargs):
             self.init_kwargs = kwargs
 
-    monkeypatch.setattr(S, "_resolve_cookies", lambda: {"__Secure-1PSID": "psid", "__Secure-1PSIDTS": "ts"})
+    monkeypatch.setattr(
+        S, "_resolve_cookies", lambda: {"__Secure-1PSID": "psid", "__Secure-1PSIDTS": "ts"}
+    )
     monkeypatch.setattr(S, "_apply_cookies", lambda client, cookies: None)
     monkeypatch.setattr(S, "_GeminiClient", FakeClient)
     monkeypatch.delenv("GEMINI_ACCOUNT_INDEX", raising=False)
@@ -253,6 +257,27 @@ def test_new_client_reads_watchdog_timeout_env(monkeypatch):
 
     assert client.init_kwargs["watchdog_timeout"] == 240
     assert client.init_kwargs["timeout"] == 240
+
+
+def test_new_client_disables_cookie_rotation(monkeypatch):
+    class FakeClient:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+            self.init_kwargs = None
+
+        async def init(self, **kwargs):
+            self.init_kwargs = kwargs
+
+    monkeypatch.setattr(
+        S, "_resolve_cookies", lambda: {"__Secure-1PSID": "psid", "__Secure-1PSIDTS": "ts"}
+    )
+    monkeypatch.setattr(S, "_apply_cookies", lambda client, cookies: None)
+    monkeypatch.setattr(S, "_GeminiClient", FakeClient)
+    monkeypatch.delenv("GEMINI_ACCOUNT_INDEX", raising=False)
+
+    client = asyncio.run(S._new_client())
+
+    assert client.init_kwargs["auto_refresh"] is False
 
 
 def test_reconnected_client_patches_each_http_session(monkeypatch):
@@ -326,15 +351,11 @@ def test_gemini_chat_drops_client_after_curl_timeout(monkeypatch):
         ),
     )
     monkeypatch.setattr(S, "_new_client", AsyncMock(return_value=stale))
-    monkeypatch.setattr(
-        S, "_resolve_model", lambda model=None: {"model_name": "gemini-auto"}
-    )
+    monkeypatch.setattr(S, "_resolve_model", lambda model=None: {"model_name": "gemini-auto"})
 
     async def exercise():
         async with S.app_lifespan(None) as state:
-            ctx = SimpleNamespace(
-                request_context=SimpleNamespace(lifespan_context=state)
-            )
+            ctx = SimpleNamespace(request_context=SimpleNamespace(lifespan_context=state))
             raw = await S.gemini_chat("ok", ctx)
             assert "tempo limite" in raw.lower()
             assert state["gemini_client"] is None

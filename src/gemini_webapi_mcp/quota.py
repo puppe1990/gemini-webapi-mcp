@@ -8,8 +8,8 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import datetime, timezone
-from typing import Any, Optional
+from datetime import UTC, datetime
+from typing import Any
 
 from gemini_webapi.constants import Endpoint
 from gemini_webapi.utils import extract_json_from_response
@@ -43,7 +43,7 @@ def _quota_rpc_error(payload: list) -> QuotaRpcError:
     return QuotaRpcError(code)
 
 
-def parse_quota_row(row: Any, *, now: Optional[int] = None) -> dict:
+def parse_quota_row(row: Any, *, now: int | None = None) -> dict:
     if not isinstance(row, list) or len(row) < 6:
         raise ValueError(
             f"CheckGeminiQuota row is malformed: received {row!r}, "
@@ -52,7 +52,7 @@ def parse_quota_row(row: Any, *, now: Optional[int] = None) -> dict:
     _ctx, _unit, percent, reset, first, second = row[:6]
     epoch = _reset_epoch(reset, row)
     limit, remaining = _limit_remaining(first, second, row)
-    clock = int(now if now is not None else datetime.now(timezone.utc).timestamp())
+    clock = int(now if now is not None else datetime.now(UTC).timestamp())
     window = "short" if epoch - clock <= SHORT_WINDOW_MAX_S else "weekly"
     return {
         "percent_used": percent,
@@ -60,9 +60,7 @@ def parse_quota_row(row: Any, *, now: Optional[int] = None) -> dict:
         "remaining": remaining,
         "limit": limit,
         "resets_at_unix": epoch,
-        "resets_at": datetime.fromtimestamp(epoch, tz=timezone.utc).strftime(
-            "%Y-%m-%dT%H:%M:%SZ"
-        ),
+        "resets_at": datetime.fromtimestamp(epoch, tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "window": window,
     }
 
@@ -87,7 +85,7 @@ def _limit_remaining(first: Any, second: Any, row: Any) -> tuple[int, int]:
     return int(second), int(first)
 
 
-def parse_quota_response(text: str, *, now: Optional[int] = None) -> dict:
+def parse_quota_response(text: str, *, now: int | None = None) -> dict:
     frames = extract_json_from_response(text)
     payload = _quota_payload(frames)
     return _snapshot(payload, now=now)
@@ -108,7 +106,7 @@ def _quota_payload(frames: list) -> Any:
     raise ValueError(f"CheckGeminiQuota wrb.fr missing: received {frames!r}")
 
 
-def _snapshot(payload: Any, *, now: Optional[int] = None) -> dict:
+def _snapshot(payload: Any, *, now: int | None = None) -> dict:
     if not isinstance(payload, list) or not payload or not isinstance(payload[0], list):
         raise ValueError(
             f"CheckGeminiQuota payload is malformed: received {payload!r}, "
@@ -125,7 +123,7 @@ def _snapshot(payload: Any, *, now: Optional[int] = None) -> dict:
     return current
 
 
-async def fetch_quota(client, *, now: Optional[int] = None) -> dict:
+async def fetch_quota(client, *, now: int | None = None) -> dict:
     outer = json.dumps(
         [[[RPC_QUOTA, QUOTA_ARGS_COMPUTE, None, "generic"]]],
         separators=(",", ":"),

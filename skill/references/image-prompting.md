@@ -13,17 +13,18 @@ Good: "A cinematic wide shot of a futuristic sports car speeding through a rainy
 
 ### 2. Be Specific
 
-| Element | Vague | Specific |
-|---------|-------|----------|
-| Subject | "a woman" | "sophisticated elderly woman in vintage Chanel-style suit" |
-| Material | "shiny" | "brushed steel with matte finish" |
-| Color | "dark green" | "#0d3d2d deep emerald" |
-| Position | "on the right" | "right third, bleeding off edge" |
-| Lighting | "good lighting" | "golden hour backlight, rim lighting on hair" |
+| Element  | Vague           | Specific                                                   |
+| -------- | --------------- | ---------------------------------------------------------- |
+| Subject  | "a woman"       | "sophisticated elderly woman in vintage Chanel-style suit" |
+| Material | "shiny"         | "brushed steel with matte finish"                          |
+| Color    | "dark green"    | "#0d3d2d deep emerald"                                     |
+| Position | "on the right"  | "right third, bleeding off edge"                           |
+| Lighting | "good lighting" | "golden hour backlight, rim lighting on hair"              |
 
 ### 3. Provide Context
 
 Context shapes the model's decisions:
+
 - "for a Brazilian gourmet cookbook" -> professional plating, shallow DOF
 - "for an executive strategy presentation" -> corporate aesthetic, clean
 - "for a children's educational app" -> friendly, colorful, rounded shapes
@@ -31,12 +32,14 @@ Context shapes the model's decisions:
 ### 4. Quote Text Exactly
 
 Text to render goes in quotes with styling:
+
 - `"Revenue Growth"` in bold, white, upper third
 - `"Start Free Trial"` in extra bold, #3b82f6, centered
 
 ### 5. Edit, Don't Re-roll
 
 Image 80% correct? Edit it via `gemini_generate_image` with the `files` parameter:
+
 - "Change the lighting to sunset"
 - "Make the text neon blue"
 - "Remove the person on the left, fill with background"
@@ -69,31 +72,35 @@ Format: [ASPECT RATIO]
 
 Include aspect ratio naturally in prompt. Do NOT specify model — the server picks the best image model automatically.
 
-| Ratio | Use | Prompt hint |
-|-------|-----|-------------|
-| 1:1 | Social media, avatars | (default, no hint needed) |
-| 16:9 | Presentations, headers, thumbnails | "wide landscape 16:9" |
-| 9:16 | Stories, vertical banners | "tall portrait 9:16" |
-| 4:3 | Blog images, cards | "4:3 format" |
+| Ratio | Use                                | Prompt hint               |
+| ----- | ---------------------------------- | ------------------------- |
+| 1:1   | Social media, avatars              | (default, no hint needed) |
+| 16:9  | Presentations, headers, thumbnails | "wide landscape 16:9"     |
+| 9:16  | Stories, vertical banners          | "tall portrait 9:16"      |
+| 4:3   | Blog images, cards                 | "4:3 format"              |
 
 ## Style Vocabulary
 
 **Photography:**
+
 - Cinematic, editorial, documentary, street photography
 - Shallow DOF, bokeh, tilt-shift
 - Golden hour, blue hour, overcast, dramatic single source
 
 **Art styles:**
+
 - Oil painting, watercolor, gouache, ink wash
 - Digital art, concept art, matte painting
 - Isometric 3D, low poly, voxel art
 
 **Materials:**
+
 - Brushed steel, polished chrome, matte ceramic
 - Frosted glass, iridescent acrylic, velvet
 - Weathered wood, aged leather, raw concrete
 
 **Atmosphere:**
+
 - Volumetric fog, lens flare, light rays
 - Rain reflections, dust particles, steam
 - Neon glow, bioluminescence, aurora
@@ -103,6 +110,7 @@ Include aspect ratio naturally in prompt. Do NOT specify model — the server pi
 Upload images via `gemini_generate_image` with the `files` parameter for editing.
 
 **Match existing style:**
+
 ```
 [Upload image]
 Create content following this exact layout and style.
@@ -111,6 +119,7 @@ Keep colors, typography, composition.
 ```
 
 **Keep face, change scene:**
+
 ```
 [Upload portrait]
 Use this person's face. Keep features exactly the same.
@@ -118,6 +127,7 @@ Change: [expression/pose/setting]
 ```
 
 **Product in new context:**
+
 ```
 [Upload product photo]
 Place this product in [NEW CONTEXT].
@@ -126,6 +136,7 @@ Match lighting and perspective.
 
 **Combine multiple references:**
 Upload each image separately, reference by order:
+
 ```
 [Upload face, then outfit reference, then background]
 Face from first image, outfit style from second, setting from third.
@@ -140,7 +151,7 @@ For scenes with 5+ detailed elements, use JSON in prompt:
   "subject": {
     "description": "main subject",
     "expression": "emotion/pose",
-    "clothing": {"top": "...", "bottom": "..."}
+    "clothing": { "top": "...", "bottom": "..." }
   },
   "photography": {
     "angle": "eye-level",
