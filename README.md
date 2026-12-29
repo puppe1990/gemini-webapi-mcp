@@ -34,6 +34,7 @@ This fork adds:
 - **Text request deadline.** `GEMINI_TEXT_TIMEOUT` configures the total time allowed for chat, file analysis and URL analysis, including retries. It defaults to 180 seconds. `GEMINI_WATCHDOG_TIMEOUT` (default 180) is also the curl HTTP timeout, so a dead stream fails in 180s instead of hanging on `curl: (28)` for 300s. After that timeout the cached client is dropped.
 - **No cookie rotation.** `client.init` uses `auto_refresh=False` so the library does not POST `accounts.google.com/RotateCookies` every 9 minutes. That rotate invalidates `__Secure-1PSIDTS` on Google's side while Brave still holds the old cookie, which signs Gmail/YouTube out.
 - **Usage quota.** `gemini_usage` reads the short (~5h) compute meter via BardChatUi `CheckGeminiQuota` (`rpcid qpEbW`). RPC error 7 (permission denied) recreates the client and retries once. The official `/usage` weekly bar is a separate hop and is returned as `weekly: null` in v1.
+- **Quota CLI.** `uv run python -m gemini_webapi_mcp.quota` (console script `gemini-usage`) prints one JSON object on stdout, the same shape as `gemini_usage`. Exit 0 on success; a short stderr line and a non-zero exit on failure. Cookie values never appear on stderr.
 
 Run tests:
 

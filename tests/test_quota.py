@@ -235,3 +235,57 @@ def test_gemini_usage_error_omits_access_token(monkeypatch):
     assert "HTTP 400" in raw
     assert "SECRET_AT" not in raw
     assert "at=" not in raw
+
+
+SNAPSHOT = {
+    "percent_used": 16,
+    "used": 199,
+    "remaining": 1001,
+    "limit": 1200,
+    "resets_at": "2026-12-17T14:51:58Z",
+    "resets_at_unix": 1797519118,
+    "window": "short",
+    "weekly": None,
+}
+
+
+def test_collect_quota_retries_once_after_permission_denied(monkeypatch):
+    stale = SimpleNamespace(close=AsyncMock())
+    fresh = SimpleNamespace(close=AsyncMock())
+    factory = AsyncMock(side_effect=[stale, fresh])
+    monkeypatch.setattr(Q, "fetch_quota", AsyncMock(side_effect=[Q.QuotaRpcError(7), SNAPSHOT]))
+
+    body = asyncio.run(Q.collect_quota(new_client=factory))
+
+    assert body["limit"] == 1200
+    assert body["percent_used"] == 16
+    assert factory.await_count == 2
+    stale.close.assert_awaited()
+    fresh.close.assert_awaited()
+
+
+def test_quota_cli_prints_snapshot_json(monkeypatch, capsys):
+    monkeypatch.setattr(Q, "collect_quota", AsyncMock(return_value=SNAPSHOT))
+
+    assert Q._run() == 0
+    captured = capsys.readouterr()
+    body = json.loads(captured.out)
+    assert body["percent_used"] == 16
+    assert body["limit"] == 1200
+    assert body["remaining"] == 1001
+    assert "SID" not in captured.err
+
+
+def test_quota_cli_error_omits_cookie_secrets(monkeypatch, capsys):
+    monkeypatch.setattr(
+        Q,
+        "collect_quota",
+        AsyncMock(side_effect=RuntimeError("Cookie: SID=secret-sid; SAPISID=nope")),
+    )
+
+    assert Q._run() == 1
+    err = capsys.readouterr().err
+    assert "secret-sid" not in err
+    assert "SAPISID" not in err
+    assert "SID=" not in err
+    assert "gemini.google.com" in err

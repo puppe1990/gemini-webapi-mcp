@@ -6,8 +6,10 @@ separate UsagePageSurface hop and is reported as weekly=null when absent.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+import sys
 from datetime import UTC, datetime
 from typing import Any
 
@@ -149,3 +151,61 @@ async def fetch_quota(client, *, now: int | None = None) -> dict:
     if resp.status_code != 200:
         raise RuntimeError(f"CheckGeminiQuota HTTP {resp.status_code}")
     return parse_quota_response(resp.text, now=now)
+
+
+_SECRET_MARKERS = (
+    "SID=",
+    "HSID=",
+    "SAPISID=",
+    "OSID=",
+    "__Secure-1PSID",
+    "PSIDTS",
+    "Cookie:",
+    "access_token",
+    "SECRET_AT",
+)
+
+
+async def collect_quota(*, new_client=None, now: int | None = None) -> dict:
+    """Fetch the signed-in quota, retrying RPC 7 once with a fresh client."""
+    if new_client is None:
+        from gemini_webapi_mcp.gemini_session import _new_client as new_client
+
+    client = await new_client()
+    try:
+        try:
+            return await fetch_quota(client, now=now)
+        except QuotaRpcError as exc:
+            if exc.code != 7:
+                raise
+            await client.close()
+            client = await new_client()
+            return await fetch_quota(client, now=now)
+    finally:
+        await client.close()
+
+
+def _cli_error(exc: BaseException) -> str:
+    text = f"{type(exc).__name__}: {exc}"
+    if any(marker.lower() in text.lower() for marker in _SECRET_MARKERS):
+        return "CheckGeminiQuota falhou. Logue em gemini.google.com no Brave."
+    return f"CheckGeminiQuota falhou: {exc}"
+
+
+def _run() -> int:
+    try:
+        snapshot = asyncio.run(collect_quota())
+    except Exception as exc:
+        print(_cli_error(exc), file=sys.stderr)
+        return 1
+    json.dump(snapshot, sys.stdout, ensure_ascii=False)
+    sys.stdout.write("\n")
+    return 0
+
+
+def main() -> None:
+    raise SystemExit(_run())
+
+
+if __name__ == "__main__":
+    main()
