@@ -191,7 +191,7 @@ gemini_reset()
 | Variable                  | Default        | Description                                                                                                       |
 | ------------------------- | -------------- | ----------------------------------------------------------------------------------------------------------------- |
 | `GEMINI_COOKIES`          | —              | Full signed-in Cookie header for gemini.google.com (takes priority; Google now requires the full jar)             |
-| `GEMINI_BROWSER`          | `chrome,brave` | Comma-separated browsers read via `browser-cookie3` (e.g. `brave` or `chrome`)                                    |
+| `GEMINI_BROWSER`          | `brave,chrome` | Comma-separated browsers read via `browser-cookie3` (e.g. `brave` or `chrome`)                                    |
 | `GEMINI_COOKIE_FILE`      | —              | Explicit cookie DB path for `browser-cookie3`                                                                     |
 | `GEMINI_PSID`             | —              | Override `__Secure-1PSID` cookie (legacy; may still 400 without the full jar)                                     |
 | `GEMINI_PSIDTS`           | —              | Override `__Secure-1PSIDTS` cookie                                                                                |

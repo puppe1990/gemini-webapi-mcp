@@ -71,7 +71,7 @@ def _resolve_cookies() -> dict[str, str]:
     Priority:
       1. GEMINI_COOKIES — full Cookie header (explicit override).
       2. GEMINI_PSID / GEMINI_PSIDTS — legacy pair (Google may still 400).
-      3. GEMINI_BROWSER (comma-separated, default "chrome,brave") read via
+      3. GEMINI_BROWSER (comma-separated, default "brave,chrome") read via
          browser-cookie3, filtered to cookies sent to gemini.google.com.
     """
     raw = os.environ.get("GEMINI_COOKIES", "").strip()
@@ -87,7 +87,7 @@ def _resolve_cookies() -> dict[str, str]:
         return _legacy_psid_cookies(psid)
 
     requested = os.environ.get("GEMINI_BROWSER", "").strip().lower()
-    browsers = [b.strip() for b in requested.split(",") if b.strip()] or ["chrome", "brave"]
+    browsers = [b.strip() for b in requested.split(",") if b.strip()] or ["brave", "chrome"]
     for browser in browsers:
         try:
             cookies = _browser_cookies(browser)
