@@ -21,10 +21,9 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from functools import cache
 from pathlib import Path
-from typing import Optional
 
 from gemini_webapi import GeminiClient
-from mcp.server.fastmcp import FastMCP, Context
+from mcp.server.fastmcp import Context, FastMCP
 
 from gemini_webapi_mcp.quota import QuotaRpcError, fetch_quota
 
@@ -63,22 +62,37 @@ _MODEL_ALIASES = {
 _MODEL_CAPABILITIES = [4, 5, 6, 8]
 
 
-def _model_header_json(model_id: str, capacity: int, model_number: int, session_id: Optional[str] = None) -> str:
-    payload = [1, None, None, None, model_id, None, None, 0, list(_MODEL_CAPABILITIES),
-               None, None, capacity, None, None, model_number]
+def _model_header_json(
+    model_id: str, capacity: int, model_number: int, session_id: str | None = None
+) -> str:
+    payload = [
+        1,
+        None,
+        None,
+        None,
+        model_id,
+        None,
+        None,
+        0,
+        list(_MODEL_CAPABILITIES),
+        None,
+        None,
+        capacity,
+        None,
+        None,
+        model_number,
+    ]
     if session_id is not None:
         payload.extend([1, session_id])
     return json.dumps(payload, separators=(",", ":"))
 
 
-def _resolve_model(model: Optional[str] = None) -> dict:
+def _resolve_model(model: str | None = None) -> dict:
     requested = (model or DEFAULT_MODEL).strip().lower()
     canonical = _MODEL_ALIASES.get(requested)
     if canonical is None:
         available = ", ".join(sorted(_GEMINI_MODELS))
-        raise ValueError(
-            f"Unknown model name: {model!r}. Available models: {available}"
-        )
+        raise ValueError(f"Unknown model name: {model!r}. Available models: {available}")
     spec = _GEMINI_MODELS[canonical]
     return {
         "model_name": canonical,
@@ -107,6 +121,7 @@ def _model_spec_from_headers(headers: dict) -> tuple[str, int, int]:
             pass
     spec = _GEMINI_MODELS["gemini-auto"]
     return spec["model_id"], spec["capacity"], spec["model_number"]
+
 
 # Hard ceiling for a single image-generation call (seconds). The StreamGenerate
 # response via gemini_webapi is erratically slow (measured 22s..345s for the
@@ -139,10 +154,12 @@ _NO_REMAP = os.environ.get("GEMINI_NO_REMAP") == "1"
 def _stage(label: str, t0: float) -> float:
     """Log elapsed seconds since t0 for a named stage when timing is enabled."""
     import time
+
     now = time.monotonic()
     if _DEBUG_TIMING:
         logger.info("[timing] %s: %.2fs", label, now - t0)
     return now
+
 
 # ---------------------------------------------------------------------------
 # Watermark removal — self-calibrating reverse alpha-blend.
@@ -167,18 +184,19 @@ def _stage(label: str, t0: float) -> float:
 # (any native aspect ratio). Honours GEMINI_WM_KEEP=1 as a diagnostics kill-switch.
 # ---------------------------------------------------------------------------
 _ASSETS_DIR = Path(__file__).resolve().parent / "assets"
-_WHITE = 255.0                        # the ✦ is a neutral-white overlay
-_ANCHOR_MARGINS = (96, 32)            # the two corner slots Gemini stamps the ✦ at
-_MIN_ALPHA = 0.05                     # fitted noise floor (clean images fit ≈0.01–0.03)
-_CORR_GHOST = -0.30                   # post-removal corr below this → revert (would ghost)
-_CORR_WORSE = 0.10                    # post-removal |corr| may not grow beyond this
-_wm_shape = None                      # cache: normalized ✦ shape (0..1)
+_WHITE = 255.0  # the ✦ is a neutral-white overlay
+_ANCHOR_MARGINS = (96, 32)  # the two corner slots Gemini stamps the ✦ at
+_MIN_ALPHA = 0.05  # fitted noise floor (clean images fit ≈0.01–0.03)
+_CORR_GHOST = -0.30  # post-removal corr below this → revert (would ghost)
+_CORR_WORSE = 0.10  # post-removal |corr| may not grow beyond this
+_wm_shape = None  # cache: normalized ✦ shape (0..1)
 
 
 def _load_wm_shape():
     """Normalized ✦ shape (0..1) — the single calibrated invariant."""
     global _wm_shape
     import numpy as np
+
     if _wm_shape is None:
         alpha = np.load(_ASSETS_DIR / "wm_alpha_edit.npy").astype(np.float32)
         _wm_shape = alpha / float(alpha.max())
@@ -189,18 +207,25 @@ def _shape_at(logo):
     """The ✦ shape bilinearly resized to `logo` px."""
     import numpy as np
     from PIL import Image
+
     shape = _load_wm_shape()
     if logo == shape.shape[0]:
         return shape
-    return np.asarray(Image.fromarray((shape * 255).astype("uint8")).resize(
-        (logo, logo), Image.BILINEAR), np.float32) / 255.0
+    return (
+        np.asarray(
+            Image.fromarray((shape * 255).astype("uint8")).resize((logo, logo), Image.BILINEAR),
+            np.float32,
+        )
+        / 255.0
+    )
 
 
 def _plane_bg(g, shape):
     """Least-squares background plane fit over pixels outside the ✦ (shape≈0)."""
     import numpy as np
+
     m = shape < 0.06
-    ys, xs = np.mgrid[0:g.shape[0], 0:g.shape[1]]
+    ys, xs = np.mgrid[0 : g.shape[0], 0 : g.shape[1]]
     A = np.c_[xs[m], ys[m], np.ones(int(m.sum()))]
     coef, *_ = np.linalg.lstsq(A, g[m], rcond=None)
     return coef[0] * xs + coef[1] * ys + coef[2]
@@ -213,21 +238,23 @@ def _star_corr(box, shape):
     dark ghost (e.g. over-subtraction). Background-robust via a plane fit.
     """
     import numpy as np
+
     g = box.mean(2)
     d = g - _plane_bg(g, shape)
     core = shape > 0.15
     dv = d[core] - d[core].mean()
     sv = shape[core] - shape[core].mean()
-    denom = float(np.sqrt((dv ** 2).sum() * (sv ** 2).sum()))
+    denom = float(np.sqrt((dv**2).sum() * (sv**2).sum()))
     return float((dv * sv).sum() / denom) if denom > 1e-9 else 0.0
 
 
 def _reverse_at(arr, x0, y0, logo, alpha, premult):
     """Reverse the alpha-blend in arr[y0:y0+logo, x0:x0+logo] in place."""
     import numpy as np
-    box = arr[y0:y0 + logo, x0:x0 + logo]
+
+    box = arr[y0 : y0 + logo, x0 : x0 + logo]
     inv = np.clip(1.0 - alpha, 1e-3, 1.0)[..., None]
-    arr[y0:y0 + logo, x0:x0 + logo] = np.clip((box - premult) / inv, 0, 255)
+    arr[y0 : y0 + logo, x0 : x0 + logo] = np.clip((box - premult) / inv, 0, 255)
 
 
 def _estimate_alpha(arr, x0, y0, logo):
@@ -237,8 +264,9 @@ def _estimate_alpha(arr, x0, y0, logo):
     Fits over all star pixels (shape>0) so partial-coverage edges constrain A too.
     """
     import numpy as np
+
     sh = _shape_at(logo)
-    L = arr[y0:y0 + logo, x0:x0 + logo].mean(2)
+    L = arr[y0 : y0 + logo, x0 : x0 + logo].mean(2)
     bg = _plane_bg(L, sh)
     k = sh * (_WHITE - bg)
     m = sh > 0.02
@@ -249,7 +277,7 @@ def _estimate_alpha(arr, x0, y0, logo):
     return float(np.clip(A, 0.0, 0.97))
 
 
-def _remove_watermark(image_path: str, upscaled: bool = False) -> Optional[bool]:
+def _remove_watermark(image_path: str, upscaled: bool = False) -> bool | None:
     """Remove the Gemini ✦ from image_path in place by reverse alpha-blend.
 
     The mark is stamped at one of two fixed corner anchors (margin 96 or 32 from
@@ -291,26 +319,38 @@ def _remove_watermark(image_path: str, upscaled: bool = False) -> Optional[bool]
             x0, y0 = w - margin - logo, h - margin - logo
             if x0 < 0 or y0 < 0:
                 continue
-            box = arr[y0:y0 + logo, x0:x0 + logo]
+            box = arr[y0 : y0 + logo, x0 : x0 + logo]
             if box.shape[0] != logo or box.shape[1] != logo:
                 continue
             A = _estimate_alpha(arr, x0, y0, logo)
             if A is None or A < _MIN_ALPHA:
-                continue                          # no overlay here (below noise floor)
+                continue  # no overlay here (below noise floor)
             before_corr = _star_corr(box, sh)
             before = arr.copy()
             alpha = sh * A
             premult = (alpha * _WHITE)[..., None]
             _reverse_at(arr, x0, y0, logo, alpha, premult)
-            after = _star_corr(arr[y0:y0 + logo, x0:x0 + logo], sh)
+            after = _star_corr(arr[y0 : y0 + logo, x0 : x0 + logo], sh)
             if after < _CORR_GHOST or abs(after) > abs(before_corr) + _CORR_WORSE:
-                arr[:] = before                   # would ghost/worsen — revert this anchor
-                logger.info("✦ anchor m%d reverted (corr %.2f→%.2f): %s",
-                            margin, before_corr, after, image_path)
+                arr[:] = before  # would ghost/worsen — revert this anchor
+                logger.info(
+                    "✦ anchor m%d reverted (corr %.2f→%.2f): %s",
+                    margin,
+                    before_corr,
+                    after,
+                    image_path,
+                )
                 continue
             removed = True
-            logger.info("✦ removed at m%d (logo %d A %.2f, corr %.2f→%.2f): %s",
-                        margin, logo, A, before_corr, after, image_path)
+            logger.info(
+                "✦ removed at m%d (logo %d A %.2f, corr %.2f→%.2f): %s",
+                margin,
+                logo,
+                A,
+                before_corr,
+                after,
+                image_path,
+            )
         if removed:
             Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8)).save(image_path)
             return True
@@ -357,9 +397,7 @@ def _parse_cookie_header(raw: str) -> dict[str, str]:
 def _cookie_matches_gemini(cookie) -> bool:
     """True when the browser would send this cookie to gemini.google.com."""
     domain = str(getattr(cookie, "domain", "") or "").lstrip(".").lower()
-    if not domain or not (
-        _GEMINI_HOST == domain or _GEMINI_HOST.endswith("." + domain)
-    ):
+    if not domain or not (domain == _GEMINI_HOST or _GEMINI_HOST.endswith("." + domain)):
         return False
     path = str(getattr(cookie, "path", "/") or "/")
     # StreamGenerate/batchexecute live under /_/; path-scoped cookies such as
@@ -472,6 +510,7 @@ def _make_gen_id() -> str:
 # Lifespan: initialise GeminiClient once, reuse across all tool calls
 # ---------------------------------------------------------------------------
 
+
 class _GeminiClient(GeminiClient):
     def __init__(self, *, impersonate, **kwargs):
         super().__init__(impersonate=impersonate, **kwargs)
@@ -510,7 +549,7 @@ async def _new_client():
                 timeout=watchdog_timeout,
                 watchdog_timeout=watchdog_timeout,
                 auto_close=False,
-                auto_refresh=True,
+                auto_refresh=False,
             ),
             timeout=30,
         )
@@ -535,6 +574,7 @@ mcp = FastMCP("gemini-webapi-mcp", lifespan=app_lifespan)
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
 
 async def _get_client(ctx: Context):
     state = ctx.request_context.lifespan_context
@@ -589,7 +629,9 @@ class _ImageGeneration:
     metadata: list = field(default_factory=list)
 
 
-_image_generation: ContextVar[_ImageGeneration | None] = ContextVar("image_generation", default=None)
+_image_generation: ContextVar[_ImageGeneration | None] = ContextVar(
+    "image_generation", default=None
+)
 
 
 def _patch_client(gemini_client):
@@ -653,9 +695,7 @@ def _patch_client(gemini_client):
             )
             headers["x-goog-ext-73010989-jspb"] = "[0]"
             headers["x-goog-ext-73010990-jspb"] = "[0,0,0]"
-            headers["x-goog-ext-525005358-jspb"] = json.dumps(
-                [req_uuid, 1], separators=(",", ":")
-            )
+            headers["x-goog-ext-525005358-jspb"] = json.dumps([req_uuid, 1], separators=(",", ":"))
             kwargs["headers"] = headers
 
             params = dict(kwargs.get("params") or {})
@@ -698,18 +738,29 @@ def _patch_client(gemini_client):
                     inner[80] = 1
 
                     if image_mode:
-                        file_data = inner[0][3] if isinstance(inner[0], list) and len(inner[0]) > 3 else None
+                        file_data = (
+                            inner[0][3]
+                            if isinstance(inner[0], list) and len(inner[0]) > 3
+                            else None
+                        )
                         if file_data and isinstance(file_data, list):
                             _MIME_MAP = {
-                                ".png": "image/png", ".jpg": "image/jpeg",
-                                ".jpeg": "image/jpeg", ".webp": "image/webp",
-                                ".gif": "image/gif", ".bmp": "image/bmp",
+                                ".png": "image/png",
+                                ".jpg": "image/jpeg",
+                                ".jpeg": "image/jpeg",
+                                ".webp": "image/webp",
+                                ".gif": "image/gif",
+                                ".bmp": "image/bmp",
                             }
                             for fd in file_data:
                                 if isinstance(fd, list) and len(fd) == 2:
                                     url_arr, filename = fd[0], fd[1]
                                     if isinstance(url_arr, list) and len(url_arr) == 1:
-                                        ext = Path(filename).suffix.lower() if isinstance(filename, str) else ""
+                                        ext = (
+                                            Path(filename).suffix.lower()
+                                            if isinstance(filename, str)
+                                            else ""
+                                        )
                                         mime = _MIME_MAP.get(ext, "image/png")
                                         fd[0] = [url_arr[0], 1, None, mime]
                                         fd.extend([None, None, None, None, None, None, [0]])
@@ -719,13 +770,16 @@ def _patch_client(gemini_client):
                     kwargs["data"] = data
                     if _DEBUG_TIMING:
                         logger.info("[req] model_hdr=%s", headers.get("x-goog-ext-525001261-jspb"))
-                        logger.info("[req] inner idx 6=%s 7=%s 17=%s 30=%s 68=%s 79=%s len=%d",
-                                    inner[6] if len(inner) > 6 else "?",
-                                    inner[7] if len(inner) > 7 else "?",
-                                    inner[17] if len(inner) > 17 else "?",
-                                    inner[30] if len(inner) > 30 else "?",
-                                    inner[68] if len(inner) > 68 else "?",
-                                    inner[79] if len(inner) > 79 else "?", len(inner))
+                        logger.info(
+                            "[req] inner idx 6=%s 7=%s 17=%s 30=%s 68=%s 79=%s len=%d",
+                            inner[6] if len(inner) > 6 else "?",
+                            inner[7] if len(inner) > 7 else "?",
+                            inner[17] if len(inner) > 17 else "?",
+                            inner[30] if len(inner) > 30 else "?",
+                            inner[68] if len(inner) > 68 else "?",
+                            inner[79] if len(inner) > 79 else "?",
+                            len(inner),
+                        )
                 except Exception as _e:
                     if _DEBUG_TIMING:
                         logger.warning("[req] patch failed: %s", _e)
@@ -744,16 +798,16 @@ def _patch_image_parsers():
     # Google changed response structure: [12][7][0] (list) -> [12][0]["8"] (dict).
     # See HanaokaYuzu/Gemini-API issues #229, #260, #264.
     import gemini_webapi.client as _gwc
-    from gemini_webapi.utils import (
-        get_nested_value,
-        parse_response_by_frame as _orig_parse,
-    )
-    from gemini_webapi.types import GeneratedImage
     import orjson as _json
+    from gemini_webapi.types import GeneratedImage
+    from gemini_webapi.utils import get_nested_value
+    from gemini_webapi.utils import parse_response_by_frame as _orig_parse
 
     _orig_parse_images = _gwc._parse_generated_images
 
-    def _patched_parse_images(candidate_data, proxy=None, cookies=None, account_index=0, session_kwargs=None):
+    def _patched_parse_images(
+        candidate_data, proxy=None, cookies=None, account_index=0, session_kwargs=None
+    ):
         # Try original parser first (old list-based format)
         result = _orig_parse_images(candidate_data, proxy, cookies, account_index, session_kwargs)
         if result:
@@ -772,7 +826,6 @@ def _patch_image_parsers():
             url_arr = get_nested_value(gen_img_data, [0, 0, 3])
             if isinstance(url_arr, list) and len(url_arr) >= 4:
                 url = url_arr[3]
-                title = url_arr[2] or "[Generated Image]"
                 token = url_arr[4] if len(url_arr) > 4 else None
                 if url and isinstance(url, str) and url.startswith("http"):
                     generation = _image_generation.get()
@@ -785,7 +838,7 @@ def _patch_image_parsers():
                     generated_images.append(
                         GeneratedImage(
                             url=url,
-                            title=f"[Generated Image]",
+                            title="[Generated Image]",
                             alt="",
                             proxy=proxy,
                             cookies=cookies,
@@ -794,7 +847,9 @@ def _patch_image_parsers():
                         )
                     )
         if generated_images:
-            logger.info("Parsed %d images from new dict-based response format", len(generated_images))
+            logger.info(
+                "Parsed %d images from new dict-based response format", len(generated_images)
+            )
         return generated_images
 
     _gwc._parse_generated_images = _patched_parse_images
@@ -824,12 +879,16 @@ def _patch_image_parsers():
                 candidates = get_nested_value(part_json, [4], [])
                 for cand in candidates:
                     rcid = get_nested_value(cand, [0])
-                    if rcid and isinstance(rcid, str) and rcid.startswith("rc_"):
-                        if len(metadata) >= 2:
-                            if len(metadata) == 2:
-                                metadata.append(rcid)
-                            else:
-                                metadata[2] = rcid
+                    if (
+                        rcid
+                        and isinstance(rcid, str)
+                        and rcid.startswith("rc_")
+                        and len(metadata) >= 2
+                    ):
+                        if len(metadata) == 2:
+                            metadata.append(rcid)
+                        else:
+                            metadata[2] = rcid
                     # Old format: [12][7][0]
                     for gid in get_nested_value(cand, [12, 7, 0], []):
                         url = get_nested_value(gid, [0, 3, 3])
@@ -870,7 +929,7 @@ async def _save_generated_image(image, client, filename: str, full_size: bool):
 
 
 def _handle_error(e: Exception) -> str:
-    from gemini_webapi import AuthError, APIError, RequestTimeoutError
+    from gemini_webapi import APIError, AuthError, RequestTimeoutError
 
     if isinstance(e, AuthError):
         return (
@@ -884,7 +943,9 @@ def _handle_error(e: Exception) -> str:
     return f"Error: {type(e).__name__} — {e}"
 
 
-async def _fetch_download_url(client, token: str, prompt: str, metadata: list, image_index: int = 0) -> str | None:
+async def _fetch_download_url(
+    client, token: str, prompt: str, metadata: list, image_index: int = 0
+) -> str | None:
     """Call c8o8Fe RPC to get a high-resolution (2x) download URL for a generated image.
 
     Google stores a 2x upscaled version accessible only through this RPC endpoint.
@@ -892,7 +953,7 @@ async def _fetch_download_url(client, token: str, prompt: str, metadata: list, i
     """
     import orjson as _json
     from gemini_webapi.constants import Endpoint
-    from gemini_webapi.utils import parse_response_by_frame, get_nested_value
+    from gemini_webapi.utils import parse_response_by_frame
 
     cid = metadata[0] if metadata else None
     rid = metadata[1] if len(metadata) > 1 else None
@@ -902,22 +963,31 @@ async def _fetch_download_url(client, token: str, prompt: str, metadata: list, i
         return None
 
     gen_id = _make_gen_id()
-    inner_payload = _json.dumps([
+    inner_payload = _json.dumps(
         [
-            [None, None, None, [None, None, None, None, None, token]],
-            [f"http://googleusercontent.com/image_generation_content/{image_index}", image_index],
-            None,
-            [19, prompt],
-            None, None, None, None, None,
-            gen_id,
-        ],
-        [rid, rcid, cid, None, gen_id],
-        1, 0, 1,
-    ]).decode("utf-8")
-
-    outer_payload = _json.dumps(
-        [[["c8o8Fe", inner_payload, None, "generic"]]]
+            [
+                [None, None, None, [None, None, None, None, None, token]],
+                [
+                    f"http://googleusercontent.com/image_generation_content/{image_index}",
+                    image_index,
+                ],
+                None,
+                [19, prompt],
+                None,
+                None,
+                None,
+                None,
+                None,
+                gen_id,
+            ],
+            [rid, rcid, cid, None, gen_id],
+            1,
+            0,
+            1,
+        ]
     ).decode("utf-8")
+
+    outer_payload = _json.dumps([[["c8o8Fe", inner_payload, None, "generic"]]]).decode("utf-8")
 
     params: dict = {
         "rpcids": "c8o8Fe",
@@ -969,6 +1039,7 @@ async def _fetch_download_url(client, token: str, prompt: str, metadata: list, i
 # Tools
 # ---------------------------------------------------------------------------
 
+
 @mcp.tool(
     name="gemini_start_chat",
     annotations={
@@ -981,7 +1052,7 @@ async def _fetch_download_url(client, token: str, prompt: str, metadata: list, i
 )
 async def gemini_start_chat(
     ctx: Context,
-    model: Optional[str] = None,
+    model: str | None = None,
 ) -> str:
     """Start a new multi-turn chat session with Gemini.
 
@@ -1000,11 +1071,13 @@ async def gemini_start_chat(
         chat = client.start_chat(model=resolved_model)
         session_id = str(uuid.uuid4())[:8]
         _get_sessions(ctx)[session_id] = chat
-        return json.dumps({
-            "session_id": session_id,
-            "model": resolved_model["model_name"],
-            "message": f"Chat session started. Use session_id '{session_id}' in gemini_chat.",
-        })
+        return json.dumps(
+            {
+                "session_id": session_id,
+                "model": resolved_model["model_name"],
+                "message": f"Chat session started. Use session_id '{session_id}' in gemini_chat.",
+            }
+        )
     except Exception as e:
         return _handle_error(e)
 
@@ -1022,8 +1095,8 @@ async def gemini_start_chat(
 async def gemini_chat(
     prompt: str,
     ctx: Context,
-    model: Optional[str] = None,
-    session_id: Optional[str] = None,
+    model: str | None = None,
+    session_id: str | None = None,
 ) -> str:
     """Send a text prompt to Google Gemini and get a response.
 
@@ -1074,9 +1147,9 @@ async def gemini_chat(
 async def gemini_generate_image(
     prompt: str,
     ctx: Context,
-    model: Optional[str] = None,
-    files: Optional[list[str]] = None,
-    conversation_id: Optional[list[str]] = None,
+    model: str | None = None,
+    files: list[str] | None = None,
+    conversation_id: list[str] | None = None,
 ) -> str:
     """Generate or edit images with Gemini.
 
@@ -1103,6 +1176,7 @@ async def gemini_generate_image(
         JSON with generated image paths, conversation_id for continuation, or an error message.
     """
     import time
+
     t0 = time.monotonic()
     try:
         resolved_model = _resolve_model(model or DEFAULT_IMAGE_MODEL)
@@ -1137,7 +1211,7 @@ async def gemini_generate_image(
                 # Hard cap: never let the library's stall-retry loop run for
                 # minutes when Gemini throttles the account. Fail fast instead.
                 response = await asyncio.wait_for(gen_coro, timeout=GEN_TIMEOUT)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 logger.warning("generate_content exceeded %.0fs cap — aborting", GEN_TIMEOUT)
                 return (
                     f"Error: Gemini did not return an image within {GEN_TIMEOUT:.0f}s "
@@ -1179,8 +1253,10 @@ async def gemini_generate_image(
             # original (non-patched) parser, where session_kwargs is empty.
             try:
                 if "timeout" not in getattr(image, "session_kwargs", {}):
-                    image.session_kwargs = {**getattr(image, "session_kwargs", {}),
-                                            "timeout": DOWNLOAD_TIMEOUT}
+                    image.session_kwargs = {
+                        **getattr(image, "session_kwargs", {}),
+                        "timeout": DOWNLOAD_TIMEOUT,
+                    }
             except Exception:
                 pass
             # Use 2x upscale URL from c8o8Fe if available
@@ -1253,7 +1329,7 @@ async def gemini_upload_file(
     file_path: str,
     ctx: Context,
     prompt: str = "Describe this file.",
-    model: Optional[str] = None,
+    model: str | None = None,
 ) -> str:
     """Upload a file (image, PDF, document, video) to Gemini and ask a question about it.
 
@@ -1297,7 +1373,7 @@ async def gemini_analyze_url(
     url: str,
     ctx: Context,
     prompt: str = "Summarize this content.",
-    model: Optional[str] = None,
+    model: str | None = None,
 ) -> str:
     """Analyze a URL — YouTube videos, webpages, articles, etc.
 

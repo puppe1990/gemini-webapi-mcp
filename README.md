@@ -32,12 +32,14 @@ This fork adds:
 - **Watermark noise floor.** Reverse-alpha removal now ignores fitted opacity below `0.05` so clean images are not touched (measured real marks are `0.18–0.50`). The stale watermark tests were rewritten against the current shape-based API.
 - **Python 3.12 pin** (`.python-version`) because `orjson 3.11.9` fails to build on Python 3.15.
 - **Text request deadline.** `GEMINI_TEXT_TIMEOUT` configures the total time allowed for chat, file analysis and URL analysis, including retries. It defaults to 180 seconds. `GEMINI_WATCHDOG_TIMEOUT` (default 180) is also the curl HTTP timeout, so a dead stream fails in 180s instead of hanging on `curl: (28)` for 300s. After that timeout the cached client is dropped.
+- **No cookie rotation.** `client.init` uses `auto_refresh=False` so the library does not POST `accounts.google.com/RotateCookies` every 9 minutes. That rotate invalidates `__Secure-1PSIDTS` on Google's side while Brave still holds the old cookie, which signs Gmail/YouTube out.
 - **Usage quota.** `gemini_usage` reads the short (~5h) compute meter via BardChatUi `CheckGeminiQuota` (`rpcid qpEbW`). RPC error 7 (permission denied) recreates the client and retries once. The official `/usage` weekly bar is a separate hop and is returned as `weekly: null` in v1.
 
 Run tests:
 
 ```bash
 uv run --with pytest pytest -q
+npm run ci
 ```
 
 Fork: https://github.com/puppe1990/gemini-webapi-mcp · Upstream: https://github.com/AndyShaman/gemini-webapi-mcp
@@ -93,7 +95,12 @@ Or add manually to `.mcp.json` in your project root:
   "mcpServers": {
     "gemini": {
       "command": "uv",
-      "args": ["run", "--with", "gemini-webapi-mcp @ git+https://github.com/AndyShaman/gemini-webapi-mcp.git", "gemini-webapi-mcp"]
+      "args": [
+        "run",
+        "--with",
+        "gemini-webapi-mcp @ git+https://github.com/AndyShaman/gemini-webapi-mcp.git",
+        "gemini-webapi-mcp"
+      ]
     }
   }
 }
@@ -105,6 +112,7 @@ Or add manually to `.mcp.json` in your project root:
 <summary><b>Claude Desktop</b></summary>
 
 Add to Claude Desktop config:
+
 - macOS: `~/Library/Application Support/Claude/claude_desktop_config.json`
 - Windows: `%APPDATA%\Claude\claude_desktop_config.json`
 
@@ -113,7 +121,12 @@ Add to Claude Desktop config:
   "mcpServers": {
     "gemini": {
       "command": "uv",
-      "args": ["run", "--with", "gemini-webapi-mcp @ git+https://github.com/AndyShaman/gemini-webapi-mcp.git", "gemini-webapi-mcp"]
+      "args": [
+        "run",
+        "--with",
+        "gemini-webapi-mcp @ git+https://github.com/AndyShaman/gemini-webapi-mcp.git",
+        "gemini-webapi-mcp"
+      ]
     }
   }
 }
@@ -131,7 +144,12 @@ Use the standard MCP stdio config:
   "mcpServers": {
     "gemini": {
       "command": "uv",
-      "args": ["run", "--with", "gemini-webapi-mcp @ git+https://github.com/AndyShaman/gemini-webapi-mcp.git", "gemini-webapi-mcp"]
+      "args": [
+        "run",
+        "--with",
+        "gemini-webapi-mcp @ git+https://github.com/AndyShaman/gemini-webapi-mcp.git",
+        "gemini-webapi-mcp"
+      ]
     }
   }
 }
@@ -162,7 +180,7 @@ Run the server manually — if it initializes without errors, everything works:
 uv run --with "gemini-webapi-mcp @ git+https://github.com/AndyShaman/gemini-webapi-mcp.git" gemini-webapi-mcp
 ```
 
-Then open Claude Code or Claude Desktop and try: *"Generate a watercolor cat image with Gemini"*.
+Then open Claude Code or Claude Desktop and try: _"Generate a watercolor cat image with Gemini"_.
 
 ## Authentication
 
@@ -183,7 +201,12 @@ If cookie auto-detection fails, set them manually:
   "mcpServers": {
     "gemini": {
       "command": "uv",
-      "args": ["run", "--with", "gemini-webapi-mcp @ git+https://github.com/AndyShaman/gemini-webapi-mcp.git", "gemini-webapi-mcp"],
+      "args": [
+        "run",
+        "--with",
+        "gemini-webapi-mcp @ git+https://github.com/AndyShaman/gemini-webapi-mcp.git",
+        "gemini-webapi-mcp"
+      ],
       "env": {
         "GEMINI_PSID": "your__Secure-1PSID_value",
         "GEMINI_PSIDTS": "your__Secure-1PSIDTS_value"
@@ -195,22 +218,22 @@ If cookie auto-detection fails, set them manually:
 
 ## Environment Variables
 
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `GEMINI_PSID` | Cookie value `__Secure-1PSID` | auto from Chrome |
-| `GEMINI_PSIDTS` | Cookie value `__Secure-1PSIDTS` | auto from Chrome |
-| `GEMINI_LANGUAGE` | Gemini response language (`ru`, `en`, `ja`, ...) | `en` |
-| `GEMINI_ACCOUNT_INDEX` | Google account index (0, 1, 2, ...) | `0` |
+| Variable               | Description                                      | Default          |
+| ---------------------- | ------------------------------------------------ | ---------------- |
+| `GEMINI_PSID`          | Cookie value `__Secure-1PSID`                    | auto from Chrome |
+| `GEMINI_PSIDTS`        | Cookie value `__Secure-1PSIDTS`                  | auto from Chrome |
+| `GEMINI_LANGUAGE`      | Gemini response language (`ru`, `en`, `ja`, ...) | `en`             |
+| `GEMINI_ACCOUNT_INDEX` | Google account index (0, 1, 2, ...)              | `0`              |
 
 ## High Resolution (2x)
 
 The server automatically requests an upscaled version of each generated image — the same mechanism used by the "Download" button in Gemini's web interface. Google performs server-side upscaling, delivering images at 2x resolution:
 
-| Model | Native | 2x (downloaded) |
-|-------|--------|-----------------|
-| Flash-Thinking (16:9) | 1408x768 | 2816x1536 |
-| Flash-Thinking (9:16) | 768x1376 | 1536x2752 |
-| Flash-Thinking (1:1) | 1024x1024 | 2048x2048 |
+| Model                 | Native    | 2x (downloaded) |
+| --------------------- | --------- | --------------- |
+| Flash-Thinking (16:9) | 1408x768  | 2816x1536       |
+| Flash-Thinking (9:16) | 768x1376  | 1536x2752       |
+| Flash-Thinking (1:1)  | 1024x1024 | 2048x2048       |
 
 If the 2x version is unavailable (timeout, network error), the server automatically falls back to native resolution.
 
@@ -222,7 +245,7 @@ The mark is always stamped at one of two fixed corner anchors — **96 px** or *
 
 1. **per-image opacity** — the mark's strength is fit from the frame itself (`L = bg + A·shape·(255−bg)`, least-squares); on an empty anchor `A ≈ 0`, so the subtraction is a no-op;
 2. **reverse alpha-blend** at the anchor;
-3. **|corr| self-check** — a subtraction is accepted only if it *reduces* the correlation with the star shape; otherwise it is reverted. It can never damage an empty, textured, or coloured-content anchor.
+3. **|corr| self-check** — a subtraction is accepted only if it _reduces_ the correlation with the star shape; otherwise it is reverted. It can never damage an empty, textured, or coloured-content anchor.
 
 The approach hard-codes no resolution-dependent values, so it works at any native resolution or aspect ratio — on light, dark, and coloured backgrounds alike.
 
@@ -230,34 +253,34 @@ The only calibrated invariant is the star shape in `src/gemini_webapi_mcp/assets
 
 ## Tools
 
-| Tool | Description |
-|------|-------------|
-| `gemini_generate_image` | Generate new or edit existing images |
-| `gemini_upload_file` | Analyze files — video, images, PDF, documents |
-| `gemini_analyze_url` | Analyze URLs — YouTube videos, webpages, articles |
-| `gemini_chat` | Text chat (single or multi-turn) |
-| `gemini_start_chat` | Start a multi-turn session |
-| `gemini_usage` | Usage quota (short ~5h compute window; `weekly` is null in v1) |
-| `gemini_reset` | Re-initialize client on auth errors |
+| Tool                    | Description                                                    |
+| ----------------------- | -------------------------------------------------------------- |
+| `gemini_generate_image` | Generate new or edit existing images                           |
+| `gemini_upload_file`    | Analyze files — video, images, PDF, documents                  |
+| `gemini_analyze_url`    | Analyze URLs — YouTube videos, webpages, articles              |
+| `gemini_chat`           | Text chat (single or multi-turn)                               |
+| `gemini_start_chat`     | Start a multi-turn session                                     |
+| `gemini_usage`          | Usage quota (short ~5h compute window; `weekly` is null in v1) |
+| `gemini_reset`          | Re-initialize client on auth errors                            |
 
 ## Models
 
-| Model | Default for | Notes |
-|-------|-------------|-------|
-| `gemini-auto` | chat, file analysis | Default for chat; legacy `gemini-3.0-flash`/`gemini-3.0-pro` accepted as aliases |
-| `gemini-4-hydrogen` | image generation | Nano Banana 2, supports aspect ratios; legacy `gemini-3.0-flash-thinking` is an alias |
+| Model               | Default for         | Notes                                                                                 |
+| ------------------- | ------------------- | ------------------------------------------------------------------------------------- |
+| `gemini-auto`       | chat, file analysis | Default for chat; legacy `gemini-3.0-flash`/`gemini-3.0-pro` accepted as aliases      |
+| `gemini-4-hydrogen` | image generation    | Nano Banana 2, supports aspect ratios; legacy `gemini-3.0-flash-thinking` is an alias |
 
 ## Usage Examples
 
 Once configured, Claude calls the right tools automatically. Just ask in chat:
 
-| Task | What to tell Claude |
-|------|---------------------|
-| Generate an image | *"Generate a watercolor cat with Gemini"* |
-| Edit an image | *"Edit /path/to/cat.png with Gemini — make the cat gray"* |
-| Iterative refinement | *"Now make the background darker"* (same conversation) |
-| Analyze a video | *"Analyze this video with Gemini: https://youtube.com/watch?v=..."* |
-| Analyze a file | *"Upload /path/to/doc.pdf to Gemini and summarize it"* |
+| Task                 | What to tell Claude                                                 |
+| -------------------- | ------------------------------------------------------------------- |
+| Generate an image    | _"Generate a watercolor cat with Gemini"_                           |
+| Edit an image        | _"Edit /path/to/cat.png with Gemini — make the cat gray"_           |
+| Iterative refinement | _"Now make the background darker"_ (same conversation)              |
+| Analyze a video      | _"Analyze this video with Gemini: https://youtube.com/watch?v=..."_ |
+| Analyze a file       | _"Upload /path/to/doc.pdf to Gemini and summarize it"_              |
 
 Tools that Claude will call:
 

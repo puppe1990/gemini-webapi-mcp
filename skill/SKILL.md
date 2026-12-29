@@ -9,10 +9,10 @@ Interact with Google Gemini via `gemini-webapi-mcp` MCP server.
 
 ## Reference Router
 
-| Task | Read |
-|------|------|
-| Tool parameters, models, troubleshooting | [tools.md](references/tools.md) |
-| Image generation prompting | [image-prompting.md](references/image-prompting.md) |
+| Task                                     | Read                                                |
+| ---------------------------------------- | --------------------------------------------------- |
+| Tool parameters, models, troubleshooting | [tools.md](references/tools.md)                     |
+| Image generation prompting               | [image-prompting.md](references/image-prompting.md) |
 
 ## How to Call
 
@@ -31,31 +31,37 @@ server is registered — the tool names and arguments are identical in both:
 ## Quick Start
 
 **Chat:**
+
 ```
 gemini_chat(prompt="Explain quantum computing")
 ```
 
 **Generate image:**
+
 ```
 gemini_generate_image(prompt="A cinematic wide shot of a futuristic city at sunset, volumetric fog, neon reflections on wet streets")
 ```
 
 **Edit image:**
+
 ```
 gemini_generate_image(prompt="Change the background to a sunset beach. Keep everything else exactly the same.", files=["/path/to/image.png"])
 ```
 
 **Analyze file:**
+
 ```
 gemini_upload_file(file_path="/path/to/doc.pdf", prompt="Summarize key points")
 ```
 
 **Analyze URL/YouTube:**
+
 ```
 gemini_analyze_url(url="https://youtube.com/watch?v=...", prompt="Summarize this video")
 ```
 
 **Usage quota (short ~5h compute meter):**
+
 ```
 gemini_usage()
 ```

@@ -1,0 +1,17 @@
+node_modules
+package-lock.json
+.venv
+.uv
+uv.lock
+*.toml
+.husky/_
+dist
+build
+.pytest_cache
+.ruff_cache
+__pycache__
+*.py
+*.npy
+*.png
+*.pyc
+*.egg-info

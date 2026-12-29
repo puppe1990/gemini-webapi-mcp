@@ -1,0 +1,46 @@
+{
+  "name": "gemini-webapi-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "MCP server for Google Gemini — image generation, chat and file analysis via browser cookies",
+  "homepage": "https://github.com/puppe1990/gemini-webapi-mcp",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/puppe1990/gemini-webapi-mcp.git"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "uv run --with pytest pytest -q",
+    "lint": "eslint . --max-warnings 0 && uv run --with ruff ruff check src tests",
+    "lint:fix": "eslint . --fix && uv run --with ruff ruff check --fix src tests",
+    "format": "prettier --write . && uv run --with ruff ruff format src tests",
+    "format:check": "prettier --check . && uv run --with ruff ruff format --check src tests",
+    "ci": "npm run format:check && npm run lint && npm test",
+    "prepare": "husky"
+  },
+  "lint-staged": {
+    "*.{js,mjs,cjs}": [
+      "eslint --fix --max-warnings 0",
+      "prettier --write"
+    ],
+    "*.{json,md,yml,yaml,html,css}": [
+      "prettier --write"
+    ],
+    "*.py": [
+      "uv run --with ruff ruff check --fix",
+      "uv run --with ruff ruff format"
+    ]
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.11.0",
+    "eslint-config-prettier": "^10.1.8",
+    "globals": "^17.12.0",
+    "husky": "^9.1.7",
+    "lint-staged": "^16.4.0",
+    "prettier": "^3.9.8"
+  }
+}

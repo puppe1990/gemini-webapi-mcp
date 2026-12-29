@@ -6,6 +6,7 @@ object to a plain dict. Image.save then rebuilds every cookie under
 lh3.google.com redirect hop and making the CDN return 403. Passing the
 GeminiClient's Cookies jar explicitly preserves each cookie's domain.
 """
+
 import asyncio
 import os
 import sys

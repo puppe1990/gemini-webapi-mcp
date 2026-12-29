@@ -6,6 +6,7 @@ image case must stay untouched (the old implementation had a false positive
 from a tiny fitted alpha). The real fixture exercises the busy-background
 corner from issue reports.
 """
+
 import os
 import sys
 import tempfile
@@ -34,8 +35,8 @@ def _blend(base, margin, opacity):
     x0 = base.shape[1] - margin - LOGO
     y0 = base.shape[0] - margin - LOGO
     watermarked = base.copy()
-    watermarked[y0:y0 + LOGO, x0:x0 + LOGO] = (
-        base[y0:y0 + LOGO, x0:x0 + LOGO] * (1.0 - alpha)[..., None] + premult
+    watermarked[y0 : y0 + LOGO, x0 : x0 + LOGO] = (
+        base[y0 : y0 + LOGO, x0 : x0 + LOGO] * (1.0 - alpha)[..., None] + premult
     )
     return watermarked, (x0, y0)
 
@@ -56,7 +57,7 @@ def _assert_clean(name, base, watermarked, anchor, max_err=8.0):
     x0, y0 = anchor
     err = float(
         np.abs(
-            recovered[y0:y0 + LOGO, x0:x0 + LOGO] - base[y0:y0 + LOGO, x0:x0 + LOGO]
+            recovered[y0 : y0 + LOGO, x0 : x0 + LOGO] - base[y0 : y0 + LOGO, x0 : x0 + LOGO]
         ).max()
     )
     assert removed, f"{name}: watermark not detected"
@@ -97,7 +98,7 @@ def test_real_busy_corner_detected_and_cleaned():
     shape = S._shape_at(LOGO)
     for margin in S._ANCHOR_MARGINS:
         x0, y0 = w - margin - LOGO, h - margin - LOGO
-        box = result[y0:y0 + LOGO, x0:x0 + LOGO]
+        box = result[y0 : y0 + LOGO, x0 : x0 + LOGO]
         corr = abs(S._star_corr(box, shape))
         assert corr < 0.30, f"real busy: sparkle/artifact remains at margin {margin} ({corr:.3f})"
 
