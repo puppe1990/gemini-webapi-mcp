@@ -25,7 +25,7 @@
 This fork adds:
 
 - **Full signed-in cookie jar.** Google now rejects `batchexecute` with HTTP 400 when only `__Secure-1PSID` / `__Secure-1PSIDTS` are sent. The server resolves every cookie the browser would send to `gemini.google.com` (`SID`, `HSID`, `SSID`, `APISID`, `SAPISID`, `OSID`, `COMPASS`, ...) and applies each cookie with its proper domain.
-  - `GEMINI_BROWSER` — comma-separated browsers read via `browser-cookie3` (default `chrome,brave`; use `GEMINI_BROWSER=brave` for Brave).
+  - `GEMINI_BROWSER` — comma-separated browsers read via `browser-cookie3` (default `brave,chrome`).
   - `GEMINI_COOKIES` — explicit full `Cookie` header (takes priority over browsers).
   - `GEMINI_COOKIE_FILE` — optional cookie DB path for browsers supported by `browser-cookie3`.
 - **Image CDN downloads (HTTP 403 fix).** `GeneratedImage.cookies` was coerced to a plain `dict` by Pydantic, making `Image.save()` rebuild every cookie under `.google.com` and leak `OSID`/`COMPASS` to the `lh3.google.com` redirect hop. The server now passes the client's domain-scoped `Cookies` jar explicitly to `image.save()`.

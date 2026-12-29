@@ -65,6 +65,7 @@ def test_resolve_cookies_loads_full_jar_for_gemini_host(monkeypatch):
     jar.set_cookie(_cookie("__Secure-1PSID", "bd-psid", ".google.com.bd"))
     jar.set_cookie(_cookie("SNID", "verify-only", ".google.com", path="/verify"))
     monkeypatch.setattr(browser_cookie3, "chrome", lambda **kw: jar)
+    monkeypatch.setattr(browser_cookie3, "brave", lambda **kw: CookieJar())
 
     cookies = S._resolve_cookies()
     assert cookies == {
@@ -107,6 +108,25 @@ def test_resolve_cookies_falls_back_from_chrome_to_brave(monkeypatch):
     brave.set_cookie(_cookie("__Secure-1PSID", "brave-psid", ".google.com"))
     brave.set_cookie(_cookie("__Secure-1PSIDTS", "brave-ts", ".google.com"))
     brave.set_cookie(_cookie("OSID", "brave-osid", "gemini.google.com"))
+    monkeypatch.setattr(browser_cookie3, "brave", lambda **kw: brave)
+
+    cookies = S._resolve_cookies()
+    assert cookies["__Secure-1PSID"] == "brave-psid"
+    assert cookies["OSID"] == "brave-osid"
+
+
+def test_resolve_cookies_prefers_brave_when_chrome_also_has_psid(monkeypatch):
+    """Stale Chrome Google cookies must not win over a live Brave Gemini session."""
+    import browser_cookie3
+
+    _clear_env(monkeypatch)
+    chrome = CookieJar()
+    chrome.set_cookie(_cookie("__Secure-1PSID", "chrome-psid", ".google.com"))
+    chrome.set_cookie(_cookie("SID", "chrome-sid", ".google.com"))
+    brave = CookieJar()
+    brave.set_cookie(_cookie("__Secure-1PSID", "brave-psid", ".google.com"))
+    brave.set_cookie(_cookie("OSID", "brave-osid", "gemini.google.com"))
+    monkeypatch.setattr(browser_cookie3, "chrome", lambda **kw: chrome)
     monkeypatch.setattr(browser_cookie3, "brave", lambda **kw: brave)
 
     cookies = S._resolve_cookies()
