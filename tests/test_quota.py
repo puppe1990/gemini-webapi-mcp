@@ -84,6 +84,17 @@ def test_parse_quota_response_fills_weekly_when_a_long_row_is_present():
     assert snapshot["weekly"]["window"] == "weekly"
 
 
+def test_parse_quota_response_maps_permission_denied():
+    body = ")]}'\n\n" + json.dumps(
+        [["wrb.fr", "qpEbW", None, None, None, [7]]],
+        separators=(",", ":"),
+    )
+    with pytest.raises(Q.QuotaRpcError, match=r"permissão recusada") as caught:
+        Q.parse_quota_response(body)
+    assert caught.value.code == 7
+    assert "gemini_reset" in str(caught.value)
+
+
 def test_parse_quota_response_error_includes_received_value_when_empty():
     inner = json.dumps([[], ""], separators=(",", ":"))
     body = ")]}'\n\n" + json.dumps(
@@ -142,6 +153,43 @@ def test_fetch_quota_http_error_includes_status_and_omits_access_token():
     assert "SECRET_AT" not in str(caught.value)
     assert "at=" not in str(caught.value)
     http.post.assert_awaited_once()
+
+
+def test_gemini_usage_retries_once_after_permission_denied(monkeypatch):
+    from gemini_webapi_mcp import server as S
+
+    snapshot = {
+        "percent_used": 6,
+        "used": 1,
+        "remaining": 14,
+        "limit": 15,
+        "resets_at": "2026-12-29T11:51:58Z",
+        "resets_at_unix": 1798545118,
+        "window": "short",
+        "weekly": None,
+    }
+    stale = SimpleNamespace(close=AsyncMock())
+    fresh = SimpleNamespace(close=AsyncMock())
+    monkeypatch.setattr(S, "_new_client", AsyncMock(side_effect=[stale, fresh]))
+    monkeypatch.setattr(
+        S,
+        "fetch_quota",
+        AsyncMock(side_effect=[Q.QuotaRpcError(7), snapshot]),
+    )
+
+    async def exercise():
+        async with S.app_lifespan(None) as state:
+            ctx = SimpleNamespace(
+                request_context=SimpleNamespace(lifespan_context=state)
+            )
+            raw = await S.gemini_usage(ctx)
+            body = json.loads(raw)
+            assert body["limit"] == 15
+            assert body["remaining"] == 14
+            assert state["gemini_client"] is fresh
+            stale.close.assert_awaited_once()
+
+    asyncio.run(exercise())
 
 
 def test_gemini_usage_returns_quota_json(monkeypatch):

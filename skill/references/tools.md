@@ -167,7 +167,8 @@ gemini_reset()
 | Problem | Solution |
 |---------|----------|
 | Auth error / cookies expired | `gemini_reset` |
-| Stream interrupted / timeout | Server auto-retries (watchdog 45s); file editing may need 2-3 retries |
+| `gemini_usage` código 7 / permissão recusada | MCP recreates the client and retries once. If it repeats, log in at gemini.google.com in Brave and call `gemini_reset`. |
+| Stream interrupted / timeout | Curl and watchdog share `GEMINI_WATCHDOG_TIMEOUT` (default 180s). Chat/upload/URL drop the cached client after `curl: (28)` so the next call reopens the session. |
 | No images in response | Prompt may violate content policy, rephrase. For file editing: update server (`git pull && uv sync`) |
 | Square image despite aspect ratio | Include "16:9" or "9:16" in prompt text |
 | Error 1052 / image generation fails | Google rotated model IDs. Update server to latest version: `git pull && uv sync` |
@@ -183,7 +184,7 @@ gemini_reset()
 | `GEMINI_PSIDTS` | — | Override `__Secure-1PSIDTS` cookie |
 | `GEMINI_ACCOUNT_INDEX` | `0` | Google account index (for multi-account browser profiles) |
 | `GEMINI_LANGUAGE` | `en` | Language for Gemini responses |
-| `GEMINI_WATCHDOG_TIMEOUT` | `180` | Seconds without stream progress before retrying (long translation blocks need >45s) |
+| `GEMINI_WATCHDOG_TIMEOUT` | `180` | Seconds without stream progress before retrying, and the curl_cffi HTTP timeout (a hung stream used to wait 300s) |
 
 **Cookie auth:**
 

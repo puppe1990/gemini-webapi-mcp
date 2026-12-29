@@ -231,6 +231,7 @@ def test_new_client_uses_chrome145_and_long_watchdog(monkeypatch):
 
     assert client.kwargs["impersonate"] == "chrome145"
     assert client.init_kwargs["watchdog_timeout"] >= 180
+    assert client.init_kwargs["timeout"] == client.init_kwargs["watchdog_timeout"]
 
 
 def test_new_client_reads_watchdog_timeout_env(monkeypatch):
@@ -251,6 +252,7 @@ def test_new_client_reads_watchdog_timeout_env(monkeypatch):
     client = asyncio.run(S._new_client())
 
     assert client.init_kwargs["watchdog_timeout"] == 240
+    assert client.init_kwargs["timeout"] == 240
 
 
 def test_reconnected_client_patches_each_http_session(monkeypatch):
@@ -311,6 +313,35 @@ def test_pending_image_does_not_change_parallel_chat_request():
     bodies = [json.loads(request["kwargs"]["data"]["f.req"]) for request in captured]
     modes = [json.loads(body[1])[68] for body in bodies]
     assert modes == [1, 2]
+
+
+def test_gemini_chat_drops_client_after_curl_timeout(monkeypatch):
+    stale = SimpleNamespace(
+        close=AsyncMock(),
+        generate_content=AsyncMock(
+            side_effect=TimeoutError(
+                "Failed to perform, curl: (28) Operation too slow. "
+                "Less than 1 bytes/sec transferred the last 300 seconds."
+            )
+        ),
+    )
+    monkeypatch.setattr(S, "_new_client", AsyncMock(return_value=stale))
+    monkeypatch.setattr(
+        S, "_resolve_model", lambda model=None: {"model_name": "gemini-auto"}
+    )
+
+    async def exercise():
+        async with S.app_lifespan(None) as state:
+            ctx = SimpleNamespace(
+                request_context=SimpleNamespace(lifespan_context=state)
+            )
+            raw = await S.gemini_chat("ok", ctx)
+            assert "tempo limite" in raw.lower()
+            assert state["gemini_client"] is None
+            assert not state["chat_sessions"]
+            stale.close.assert_awaited_once()
+
+    asyncio.run(exercise())
 
 
 def test_failed_reset_preserves_client_and_chat_sessions(monkeypatch):

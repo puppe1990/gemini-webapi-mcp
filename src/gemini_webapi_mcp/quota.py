@@ -17,6 +17,30 @@ from gemini_webapi.utils import extract_json_from_response
 RPC_QUOTA = "qpEbW"
 QUOTA_ARGS_COMPUTE = "[[[1,2]]]"
 SHORT_WINDOW_MAX_S = 6 * 3600
+_RPC_STATUS = {
+    1: "cancelada",
+    4: "tempo esgotado",
+    7: "permissão recusada",
+    8: "recurso esgotado",
+    13: "erro interno",
+    14: "indisponível",
+    16: "não autenticada",
+}
+
+
+class QuotaRpcError(ValueError):
+    def __init__(self, code: int):
+        self.code = code
+        label = _RPC_STATUS.get(code, "falha")
+        super().__init__(
+            f"CheckGeminiQuota recusou a sessão ({label}, código {code}). "
+            "Logue em gemini.google.com no Brave e chame gemini_reset."
+        )
+
+
+def _quota_rpc_error(payload: list) -> QuotaRpcError:
+    code = payload[0] if isinstance(payload[0], int) else 2
+    return QuotaRpcError(code)
 
 
 def parse_quota_row(row: Any, *, now: Optional[int] = None) -> dict:
@@ -76,7 +100,7 @@ def _quota_payload(frames: list) -> Any:
         if part[0] != "wrb.fr" or part[1] != RPC_QUOTA:
             continue
         if len(part) > 5 and isinstance(part[5], list) and part[5]:
-            raise ValueError(f"CheckGeminiQuota error: received {part[5]!r}")
+            raise _quota_rpc_error(part[5])
         inner = part[2]
         if isinstance(inner, str):
             inner = json.loads(inner)
