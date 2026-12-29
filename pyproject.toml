@@ -42,6 +42,7 @@ dev = [
 
 [project.scripts]
 gemini-webapi-mcp = "gemini_webapi_mcp:main"
+gemini-usage = "gemini_webapi_mcp.quota:main"
 
 [project.urls]
 Homepage = "https://github.com/AndyShaman/gemini-webapi-mcp"

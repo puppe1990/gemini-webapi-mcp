@@ -9,6 +9,7 @@ uv sync --extra dev
 uv run --with pytest pytest -q
 npm run ci                         # prettier + eslint + ruff + pytest
 uv run gemini-webapi-mcp
+uv run python -m gemini_webapi_mcp.quota   # JSON quota for Code Usage (`gemini-usage`)
 ```
 
 `.python-version` fixa 3.12 (`orjson 3.11.9` não builda no 3.15).
@@ -57,7 +58,7 @@ src/gemini_webapi_mcp/
   image_download.py   save with client.cookies; c8o8Fe 2x
   image_generate.py   generate/edit pipeline
   watermark.py        reverse-alpha ✦ (noise floor 0.05)
-  quota.py            qpEbW CheckGeminiQuota
+  quota.py            qpEbW CheckGeminiQuota; gemini-usage CLI
   settings.py         IMAGES_DIR + timeouts
 tests/test_<module>.py mirrors the owner module.
 ```
