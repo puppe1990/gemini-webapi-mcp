@@ -15,7 +15,9 @@ from types import SimpleNamespace
 from curl_cffi.requests import Cookies
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
-from gemini_webapi_mcp import server as S  # noqa: E402
+from gemini_webapi_mcp import cookies as cookies_mod  # noqa: E402
+from gemini_webapi_mcp import image_download as S  # noqa: E402
+from gemini_webapi_mcp.settings import IMAGES_DIR  # noqa: E402
 
 
 class FakeImage:
@@ -29,7 +31,7 @@ class FakeImage:
 
 def test_save_generated_image_passes_domain_scoped_cookie_jar():
     client = SimpleNamespace(cookies=Cookies())
-    S._apply_cookies(
+    cookies_mod._apply_cookies(
         client,
         {
             "__Secure-1PSID": "psid",
@@ -46,4 +48,4 @@ def test_save_generated_image_passes_domain_scoped_cookie_jar():
     assert image.kwargs["cookies"] is client.cookies
     assert image.kwargs["full_size"] is True
     assert image.kwargs["filename"] == "out.png"
-    assert image.kwargs["path"] == str(S.IMAGES_DIR)
+    assert image.kwargs["path"] == str(IMAGES_DIR)

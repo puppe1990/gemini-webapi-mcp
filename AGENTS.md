@@ -1,46 +1,90 @@
 # gemini-webapi-mcp — regras pra agentes
 
-Fork de `AndyShaman/gemini-webapi-mcp` (`puppe1990/gemini-webapi-mcp`): MCP stdio (Python) para a conta logada no Gemini web (`gemini.google.com`) — chat single/multi-turn, geração/edição de imagem (Nano Banana 2), upload/análise de arquivos e análise de URL, usando cookies do navegador (sem API key).
+Fork `puppe1990/gemini-webapi-mcp` de `AndyShaman/gemini-webapi-mcp`. MCP stdio (Python 3.12) da conta logada no Gemini web. Sem API key. Cookies do Brave. AGPL-3.0.
 
 ## Comandos
 
 ```bash
 uv sync --extra dev
-uv run --with pytest pytest -q     # 45 testes (cookies, stream request, image save, watermark, quota)
-npm run ci                         # prettier + eslint + ruff + pytest (pre-commit Husky)
-uv run gemini-webapi-mcp           # MCP stdio
+uv run --with pytest pytest -q
+npm run ci                         # prettier + eslint + ruff + pytest
+uv run gemini-webapi-mcp
 ```
 
-Python 3.12 é obrigatório neste ambiente por causa de `orjson 3.11.9` (exige rustc >= 1.95 no 3.15). `.python-version` fixa 3.12.
+`.python-version` fixa 3.12 (`orjson 3.11.9` não builda no 3.15).
 
-## Autenticação
+## Code style
 
-- O Gemini web atual rejeita `batchexecute` com HTTP 400 se forem enviados só `__Secure-1PSID`/`__Secure-1PSIDTS`. O servidor carrega o Cookie header completo da sessão (SID, HSID, SSID, APISID, SAPISID, OSID, COMPASS...) e aplica cada cookie no domínio correto.
-- Prioridade em `server._resolve_cookies()`: `GEMINI_COOKIES` (Cookie header completo) → `GEMINI_PSID`/`GEMINI_PSIDTS` (legado, pode dar 400) → `browser-cookie3` (`GEMINI_BROWSER`, default `chrome,brave`; use `GEMINI_BROWSER=brave`; `GEMINI_COOKIE_FILE` opcional).
-- Cookies vêm do Brave do Matheus via `.google.com` + `gemini.google.com` (path `/`). Nunca logue/imprima valores de cookie, `SID`, `HSID`, `SAPISID`, `OSID` nem `at`.
-- `gemini_reset` re-resolve os cookies e recria o cliente.
-- `gemini_usage` lê o medidor curto (~5h) via batchexecute `qpEbW` (`CheckGeminiQuota`, `[[[1,2]]]`). A barra semanal de `/usage` é outro hop (UsagePageSurface) e vem como `weekly: null`. Nunca logue/imprima `at`.
+- Functions: 4-20 lines. Split if longer.
+- Files: under 500 lines. Split by responsibility (see Structure).
+- One thing per function, one responsibility per module (SRP).
+- Names: specific and unique. Avoid `data`, `handler`, `Manager`.
+- Types: explicit. No untyped public functions.
+- No code duplication. Extract shared logic into a function/module.
+- Early returns over nested ifs. Max 2 levels of indentation for control flow.
+- Exception messages must include the offending value and expected shape.
 
-## Fixes do fork (não regredir)
+## Comments
 
-- `_save_generated_image`: passa `cookies=client.cookies` (jar com domínios preservados) para `image.save()`. `GeneratedImage.cookies` é coagido a `dict` pelo Pydantic; sem isso o `Image.save()` recria tudo em `.google.com`, vaza OSID/COMPASS para o hop `lh3.google.com` e o CDN devolve 403.
-- `StreamGenerate` (chat): o `gemini-webapi` do xob0t usava ids `gemini-3.0-*` aposentados e payload esparso de 73 posições; o Google manda o primeiro frame parcial e trava. `_resolve_model` mapeia `gemini-auto` (padrão; id `8c46e95b1a07cecc`, capacity 4, model 6), `gemini-4-hydrogen` (imagem; id `56fdd199312815e2`, capacity 4, model 1) e aliases antigos. `_patch_client` reescreve todo POST `StreamGenerate` para o payload atual de 81 posições, `hl`, headers `x-goog-ext-525001261/525005358/73010989/73010990-jspb` e UUIDs (texto e imagem). `_new_client` inicializa com `impersonate=chrome145` (evita DBSC), `auto_refresh=False` (sem `RotateCookies` a cada 9 min — isso derruba o Gmail no Brave) e watchdog configurável por `GEMINI_WATCHDOG_TIMEOUT` (default 180s; o timeout HTTP do curl_cffi usa o mesmo valor — senão um stream morto espera 300s no `curl: (28)` e o `asyncio.wait_for` não aborta o curl). `gemini_chat` / upload / URL descartam o cliente cacheado depois de timeout/`curl: (28)`. `gemini_usage` no código 7 (permissão recusada) recria o cliente e tenta de novo uma vez.
-- Watermark: `_remove_watermark` ignora opacidade ajustada `< _MIN_ALPHA` (`0.05`) — imagem limpa ajusta ~0.01–0.03 e não deve ser alterada. Marcas reais medidas ficam em 0.18–0.50. Os dois anchors são margem 96 e 32 com logo 48px (96px e margens 192/64 no upscale 2x).
-- `tests/test_cookies.py`, `tests/test_stream_request.py`, `tests/test_image_save.py`, `tests/test_watermark.py` e `tests/test_quota.py` cobrem isso. Rode `uv run --with pytest pytest -q` antes de commitar.
+- Keep intent/provenance comments. Don't strip them on refactor.
+- Write WHY, not WHAT. Skip comments that restate the next line.
+- Docstrings on public tools: intent + one usage example.
+- Reference issue numbers / commit SHAs when a line exists because of a specific bug or upstream constraint.
 
-## Teste ao vivo
+## Tests
 
-```bash
-GEMINI_BROWSER=brave uv run gemini-webapi-mcp   # MCP stdio; logs em stderr
+- Tests run with a single command: `uv run --with pytest pytest -q` (gate: `npm run ci`).
+- Every new function gets a test. Bug fixes get a regression test.
+- Mock Gemini I/O with named fake classes (`FakeClient`, `FakeSession`, `FakeImage`), not inline stubs.
+- Tests must be F.I.R.S.T. Do not hit gemini.google.com from pytest.
+
+## Dependencies
+
+- Inject Gemini HTTP via the patched `GeminiClient` session; do not hardcode a second curl client.
+- Wrap StreamGenerate / image parse / c8o8Fe in the project modules below — do not patch `gemini_webapi` from a tool function.
+- Config is env (`GEMINI_*`) read in the module that uses it.
+
+## Structure
+
+```
+src/gemini_webapi_mcp/
+  server.py           MCP tools + lifespan
+  models.py           model ids / aliases / jspb header
+  cookies.py          signed-in jar (full Cookie, never PSID-only in prod)
+  gemini_session.py   client init; auto_refresh=False
+  stream_patch.py     81-slot StreamGenerate rewrite
+  image_parsers.py    dict [12][0]["8"] + download tokens
+  image_download.py   save with client.cookies; c8o8Fe 2x
+  image_generate.py   generate/edit pipeline
+  watermark.py        reverse-alpha ✦ (noise floor 0.05)
+  quota.py            qpEbW CheckGeminiQuota
+  settings.py         IMAGES_DIR + timeouts
+tests/test_<module>.py mirrors the owner module.
 ```
 
-Testado ao vivo em 2026-12-15: `gemini_chat` (ok), multi-turn (`gemini_start_chat` + 2 mensagens), `gemini_generate_image` (salvou imagem 756×1344 via `=s2048`; c8o8Fe não retornou URL e caiu no fallback), `gemini_upload_file`, `gemini_reset`.
+## Formatting
 
-Testado ao vivo em 2026-12-16: `gemini_chat` com cookies novos do Brave (`gemini-auto`, `GEMINI_LANGUAGE=pt`) respondeu corretamente após o patch do `StreamGenerate` (watchdog 45s; primeiro frame parcial chega antes do frame completo).
+- ruff (py) + prettier (js/md/yml). Don't discuss style. `npm run ci`.
 
-Testado ao vivo em 2026-12-17: `gemini_usage` (`qpEbW` compute) devolveu 16% / 199 de 1200, reset `2026-12-17T14:51:58Z`, `window=short`, `weekly=null`.
+## Logging
+
+- stderr only (stdout is MCP stdio). Logger name `gemini_mcp`. Never log cookie values, `SID`, `SAPISID`, `OSID`, `at`.
+
+## Defensive programming
+
+- Timeouts: `GEMINI_WATCHDOG_TIMEOUT` (default 180, also curl HTTP timeout), `GEMINI_TEXT_TIMEOUT` 180, `GEMINI_GEN_TIMEOUT` 600, `GEMINI_DOWNLOAD_TIMEOUT` 60.
+- Retry once: `gemini_usage` on QuotaRpcError code 7 after `_invalidate_client`.
+- Stale transport (`TimeoutError` / `curl: (28)` / `Operation too slow`): drop the cached client.
+- Fallback: image 2x `c8o8Fe` → `=s2048` preview URL. Do not regenerate on 2x miss.
+- `auto_refresh=False`: do not POST `accounts.google.com/RotateCookies` (signs Gmail out of Brave).
+
+## Auth (não regredir)
+
+- Full jar: `GEMINI_COOKIES` → legacy PSID pair (may 400) → `browser-cookie3` (`GEMINI_BROWSER=brave`).
+- `_save_generated_image` passes `cookies=client.cookies` (Pydantic dict leaks OSID/COMPASS → CDN 403).
+- `_new_client` impersonate `chrome145`. StreamGenerate uses current 81-slot payload + `gemini-auto` / `gemini-4-hydrogen` ids.
 
 ## Git
 
-- Fork: `origin` = https://github.com/puppe1990/gemini-webapi-mcp · `upstream` = https://github.com/AndyShaman/gemini-webapi-mcp
-- Licença AGPL-3.0. Commits com trailer `Co-authored-by: CommandCodeBot <noreply@commandcode.ai>`. Nunca commite cookies, `.venv`, `uv.lock` ou imagens geradas.
+- origin `puppe1990/gemini-webapi-mcp`, upstream `AndyShaman/gemini-webapi-mcp`.
+- Never commit cookies, `.venv`, `uv.lock` or generated images.

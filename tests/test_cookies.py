@@ -15,7 +15,7 @@ from http.cookiejar import Cookie, CookieJar
 import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
-from gemini_webapi_mcp import server as S  # noqa: E402
+from gemini_webapi_mcp import cookies as S  # noqa: E402
 
 
 def _cookie(name, value, domain, path="/"):
