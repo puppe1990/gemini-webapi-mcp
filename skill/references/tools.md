@@ -134,9 +134,9 @@ gemini_analyze_url(url="https://youtube.com/watch?v=...", prompt="Summarize this
 
 ## gemini_usage
 
-Read the signed-in Gemini web usage meter (short ~5h compute window). No parameters.
+Read the signed-in Gemini web usage meter (short ~5h compute window plus weekly `/usage` bar). No parameters.
 
-Calls BardChatUi `CheckGeminiQuota` (`rpcid qpEbW`). The official `/usage` weekly bar is a separate hop and is returned as `weekly: null` in v1.
+Calls BardChatUi `CheckGeminiQuota` (`rpcid qpEbW`) for the 5h meter and `jSf9Qc` (source-path `/usage`, kind 2) for the weekly bar. If the weekly hop fails, `weekly` stays `null`.
 
 ```
 gemini_usage()
@@ -153,7 +153,7 @@ gemini_usage()
 | `resets_at`      | UTC `YYYY-MM-DDTHH:MM:SSZ`                                        |
 | `resets_at_unix` | reset epoch seconds                                               |
 | `window`         | `short` if reset is within 6h, else `weekly`                      |
-| `weekly`         | second row when present, else `null`                              |
+| `weekly`         | official `/usage` bar from `jSf9Qc` kind 2, else `null`           |
 
 Never echo cookies, `SID`, `SAPISID`, `OSID`, or `at`.
 

@@ -33,7 +33,7 @@ This fork adds:
 - **Python 3.12 pin** (`.python-version`) because `orjson 3.11.9` fails to build on Python 3.15.
 - **Text request deadline.** `GEMINI_TEXT_TIMEOUT` configures the total time allowed for chat, file analysis and URL analysis, including retries. It defaults to 180 seconds. `GEMINI_WATCHDOG_TIMEOUT` (default 180) is also the curl HTTP timeout, so a dead stream fails in 180s instead of hanging on `curl: (28)` for 300s. After that timeout the cached client is dropped.
 - **No cookie rotation.** `client.init` uses `auto_refresh=False` so the library does not POST `accounts.google.com/RotateCookies` every 9 minutes. That rotate invalidates `__Secure-1PSIDTS` on Google's side while Brave still holds the old cookie, which signs Gmail/YouTube out.
-- **Usage quota.** `gemini_usage` reads the short (~5h) compute meter via BardChatUi `CheckGeminiQuota` (`rpcid qpEbW`). RPC error 7 (permission denied) recreates the client and retries once. The official `/usage` weekly bar is a separate hop and is returned as `weekly: null` in v1.
+- **Usage quota.** `gemini_usage` reads the short (~5h) compute meter via BardChatUi `CheckGeminiQuota` (`rpcid qpEbW`) and overlays the official `/usage` weekly bar via `jSf9Qc` (kind 2). RPC error 7 (permission denied) recreates the client and retries once. If the weekly hop fails, `weekly` stays `null` and the 5h snapshot still returns.
 - **Quota CLI.** `uv run python -m gemini_webapi_mcp.quota` (console script `gemini-usage`) prints one JSON object on stdout, the same shape as `gemini_usage`. Exit 0 on success; a short stderr line and a non-zero exit on failure. Cookie values never appear on stderr.
 
 Run tests:
@@ -254,15 +254,15 @@ The only calibrated invariant is the star shape in `src/gemini_webapi_mcp/assets
 
 ## Tools
 
-| Tool                    | Description                                                    |
-| ----------------------- | -------------------------------------------------------------- |
-| `gemini_generate_image` | Generate new or edit existing images                           |
-| `gemini_upload_file`    | Analyze files — video, images, PDF, documents                  |
-| `gemini_analyze_url`    | Analyze URLs — YouTube videos, webpages, articles              |
-| `gemini_chat`           | Text chat (single or multi-turn)                               |
-| `gemini_start_chat`     | Start a multi-turn session                                     |
-| `gemini_usage`          | Usage quota (short ~5h compute window; `weekly` is null in v1) |
-| `gemini_reset`          | Re-initialize client on auth errors                            |
+| Tool                    | Description                                                  |
+| ----------------------- | ------------------------------------------------------------ |
+| `gemini_generate_image` | Generate new or edit existing images                         |
+| `gemini_upload_file`    | Analyze files — video, images, PDF, documents                |
+| `gemini_analyze_url`    | Analyze URLs — YouTube videos, webpages, articles            |
+| `gemini_chat`           | Text chat (single or multi-turn)                             |
+| `gemini_start_chat`     | Start a multi-turn session                                   |
+| `gemini_usage`          | Usage quota (short ~5h compute window + weekly `/usage` bar) |
+| `gemini_reset`          | Re-initialize client on auth errors                          |
 
 ## Models
 

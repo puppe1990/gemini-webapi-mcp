@@ -60,7 +60,7 @@ gemini_upload_file(file_path="/path/to/doc.pdf", prompt="Summarize key points")
 gemini_analyze_url(url="https://youtube.com/watch?v=...", prompt="Summarize this video")
 ```
 
-**Usage quota (short ~5h compute meter):**
+**Usage quota (5h compute meter + weekly `/usage` bar):**
 
 ```
 gemini_usage()

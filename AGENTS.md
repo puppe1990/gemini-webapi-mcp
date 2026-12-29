@@ -58,7 +58,7 @@ src/gemini_webapi_mcp/
   image_download.py   save with client.cookies; c8o8Fe 2x
   image_generate.py   generate/edit pipeline
   watermark.py        reverse-alpha ✦ (noise floor 0.05)
-  quota.py            qpEbW CheckGeminiQuota; gemini-usage CLI
+  quota.py            qpEbW 5h + jSf9Qc weekly; gemini-usage CLI
   settings.py         IMAGES_DIR + timeouts
 tests/test_<module>.py mirrors the owner module.
 ```
