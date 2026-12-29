@@ -18,6 +18,13 @@ from unittest.mock import AsyncMock
 import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+from gemini_webapi_mcp import cookies as cookies_mod  # noqa: E402
+from gemini_webapi_mcp import gemini_session as session  # noqa: E402
+from gemini_webapi_mcp import image_parsers as images  # noqa: E402
+from gemini_webapi_mcp import (
+    models,  # noqa: E402
+    stream_patch,  # noqa: E402
+)
 from gemini_webapi_mcp import server as S  # noqa: E402
 
 UUID_RE = re.compile(r"^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$")
@@ -36,7 +43,7 @@ def _client_request(model=None):
     ]
     data = {"at": "token", "f.req": json.dumps([None, json.dumps(inner)])}
     params = {"_reqid": 123, "rt": "c"}
-    headers = dict(S._resolve_model(model)["model_header"])
+    headers = dict(models._resolve_model(model)["model_header"])
     return params, headers, data
 
 
@@ -49,7 +56,7 @@ def _patch_with_fake_session():
             return "response"
 
     gemini_client = SimpleNamespace(client=FakeSession())
-    S._patch_client(gemini_client)
+    stream_patch._patch_client(gemini_client)
     return gemini_client, captured
 
 
@@ -81,9 +88,9 @@ def _assert_model_header(raw, model_id, capacity, model_number):
 
 
 def test_default_model_resolves_to_current_gemini_auto():
-    assert S.DEFAULT_MODEL == "gemini-auto"
+    assert models.DEFAULT_MODEL == "gemini-auto"
 
-    model = S._resolve_model(None)
+    model = models._resolve_model(None)
     assert model["model_name"] == "gemini-auto"
     header = json.loads(model["model_header"]["x-goog-ext-525001261-jspb"])
     assert header[4] == "8c46e95b1a07cecc"
@@ -104,12 +111,12 @@ def test_default_model_resolves_to_current_gemini_auto():
     ],
 )
 def test_model_aliases_resolve_to_registered_models(name, expected):
-    assert S._resolve_model(name)["model_name"] == expected
+    assert models._resolve_model(name)["model_name"] == expected
 
 
 def test_unknown_model_error_includes_received_value_and_expected_names():
     with pytest.raises(ValueError, match="gemini-9.9"):
-        S._resolve_model("gemini-9.9")
+        models._resolve_model("gemini-9.9")
 
 
 def test_patched_request_upgrades_stream_generate_shape(monkeypatch):
@@ -168,11 +175,11 @@ def test_patched_request_preserves_image_mode_shape(monkeypatch):
     gemini_client, captured = _patch_with_fake_session()
     params, headers, data = _client_request("gemini-3.0-flash-thinking")
 
-    token = S._image_generation.set(S._ImageGeneration())
+    token = images._image_generation.set(images._ImageGeneration())
     try:
         _call_stream(gemini_client, params, headers, data)
     finally:
-        S._image_generation.reset(token)
+        images._image_generation.reset(token)
 
     kwargs = captured[0]["kwargs"]
     _assert_model_header(
@@ -223,13 +230,15 @@ def test_new_client_uses_chrome145_and_long_watchdog(monkeypatch):
             self.init_kwargs = kwargs
 
     monkeypatch.setattr(
-        S, "_resolve_cookies", lambda: {"__Secure-1PSID": "psid", "__Secure-1PSIDTS": "ts"}
+        cookies_mod,
+        "_resolve_cookies",
+        lambda: {"__Secure-1PSID": "psid", "__Secure-1PSIDTS": "ts"},
     )
-    monkeypatch.setattr(S, "_apply_cookies", lambda client, cookies: None)
-    monkeypatch.setattr(S, "_GeminiClient", FakeClient)
+    monkeypatch.setattr(cookies_mod, "_apply_cookies", lambda client, cookies: None)
+    monkeypatch.setattr(session, "_GeminiClient", FakeClient)
     monkeypatch.delenv("GEMINI_ACCOUNT_INDEX", raising=False)
 
-    client = asyncio.run(S._new_client())
+    client = asyncio.run(session._new_client())
 
     assert client.kwargs["impersonate"] == "chrome145"
     assert client.init_kwargs["watchdog_timeout"] >= 180
@@ -246,14 +255,16 @@ def test_new_client_reads_watchdog_timeout_env(monkeypatch):
             self.init_kwargs = kwargs
 
     monkeypatch.setattr(
-        S, "_resolve_cookies", lambda: {"__Secure-1PSID": "psid", "__Secure-1PSIDTS": "ts"}
+        cookies_mod,
+        "_resolve_cookies",
+        lambda: {"__Secure-1PSID": "psid", "__Secure-1PSIDTS": "ts"},
     )
-    monkeypatch.setattr(S, "_apply_cookies", lambda client, cookies: None)
-    monkeypatch.setattr(S, "_GeminiClient", FakeClient)
+    monkeypatch.setattr(cookies_mod, "_apply_cookies", lambda client, cookies: None)
+    monkeypatch.setattr(session, "_GeminiClient", FakeClient)
     monkeypatch.delenv("GEMINI_ACCOUNT_INDEX", raising=False)
     monkeypatch.setenv("GEMINI_WATCHDOG_TIMEOUT", "240")
 
-    client = asyncio.run(S._new_client())
+    client = asyncio.run(session._new_client())
 
     assert client.init_kwargs["watchdog_timeout"] == 240
     assert client.init_kwargs["timeout"] == 240
@@ -269,13 +280,15 @@ def test_new_client_disables_cookie_rotation(monkeypatch):
             self.init_kwargs = kwargs
 
     monkeypatch.setattr(
-        S, "_resolve_cookies", lambda: {"__Secure-1PSID": "psid", "__Secure-1PSIDTS": "ts"}
+        cookies_mod,
+        "_resolve_cookies",
+        lambda: {"__Secure-1PSID": "psid", "__Secure-1PSIDTS": "ts"},
     )
-    monkeypatch.setattr(S, "_apply_cookies", lambda client, cookies: None)
-    monkeypatch.setattr(S, "_GeminiClient", FakeClient)
+    monkeypatch.setattr(cookies_mod, "_apply_cookies", lambda client, cookies: None)
+    monkeypatch.setattr(session, "_GeminiClient", FakeClient)
     monkeypatch.delenv("GEMINI_ACCOUNT_INDEX", raising=False)
 
-    client = asyncio.run(S._new_client())
+    client = asyncio.run(session._new_client())
 
     assert client.init_kwargs["auto_refresh"] is False
 
@@ -289,10 +302,10 @@ def test_reconnected_client_patches_each_http_session(monkeypatch):
             client.client = SimpleNamespace(request=lambda *args: None)
             client._running = True
 
-    monkeypatch.setattr(S.GeminiClient, "init", init)
+    monkeypatch.setattr(session.GeminiClient, "init", init)
 
     async def exercise():
-        client = S._GeminiClient(impersonate="chrome145")
+        client = session._GeminiClient(impersonate="chrome145")
         await client.init()
         first_request = client.client.request
         assert client.client._gemini_mcp_patched
@@ -320,13 +333,13 @@ def test_pending_image_does_not_change_parallel_chat_request():
         chat_done = asyncio.Event()
 
         async def image_request():
-            token = S._image_generation.set(S._ImageGeneration())
+            token = images._image_generation.set(images._ImageGeneration())
             try:
                 generating.set()
                 await chat_done.wait()
                 await send_request()
             finally:
-                S._image_generation.reset(token)
+                images._image_generation.reset(token)
 
         image = asyncio.create_task(image_request())
         await generating.wait()

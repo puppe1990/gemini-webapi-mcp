@@ -15,7 +15,7 @@ import numpy as np
 from PIL import Image
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
-from gemini_webapi_mcp import server as S  # noqa: E402
+from gemini_webapi_mcp import watermark as S  # noqa: E402
 
 FIXTURES = os.path.join(os.path.dirname(__file__), "fixtures")
 LOGO = 48
